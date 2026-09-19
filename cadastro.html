@@ -1,0 +1,58 @@
+<!DOCTYPE html>
+<html lang="pt">
+<head>
+<meta charset="UTF-8">
+<title>Cadastro</title>
+<link href="https://cdn.jsdelivr.net/npm/bootstrap@5.3.3/dist/css/bootstrap.min.css" rel="stylesheet">
+</head>
+<body class="bg-light d-flex align-items-center" style="min-height:100vh">
+<div class="container" style="max-width:520px">
+  <div class="card shadow">
+    <div class="card-body p-4">
+      <h4 class="text-center mb-3">Criar Conta</h4>
+      <form id="formCadastro">
+        <div class="mb-2"><input class="form-control" name="nome" placeholder="Nome completo" required></div>
+        <div class="mb-2">
+          <select class="form-select" name="genero" required>
+            <option value="">Género...</option>
+            <option value="masculino">Masculino</option>
+            <option value="feminino">Feminino</option>
+            <option value="outro">Outro</option>
+          </select>
+        </div>
+        <div class="mb-2"><input class="form-control" name="numero" placeholder="Número de telefone" required></div>
+        <div class="mb-2"><input type="email" class="form-control" name="email" placeholder="Email" required></div>
+        <div class="mb-2"><input type="password" class="form-control" name="senha" placeholder="Senha (mín 6)" minlength="6" required></div>
+        <div class="mb-3">
+          <label class="form-label">Tipo de conta</label>
+          <select class="form-select" name="role" required>
+            <option value="cliente">Cliente</option>
+            <option value="vendedor">Vendedor</option>
+          </select>
+        </div>
+        <button class="btn btn-primary w-100">Cadastrar</button>
+      </form>
+      <p class="text-center mt-3 mb-0">Já tem conta? <a href="login.html">Entrar</a></p>
+      <div id="msg" class="alert alert-danger mt-3 d-none"></div>
+    </div>
+  </div>
+</div>
+<script type="module">
+import { supabase } from './js/supabase.js';
+document.getElementById('formCadastro').onsubmit = async e => {
+  e.preventDefault();
+  const f = new FormData(e.target);
+  const { error } = await supabase.auth.signUp({
+    email: f.get('email'), password: f.get('senha'),
+    options: { data: {
+      nome: f.get('nome'), genero: f.get('genero'),
+      numero: f.get('numero'), role: f.get('role')
+    }}
+  });
+  if(error){ const m=document.getElementById('msg'); m.textContent=error.message; m.classList.remove('d-none'); return; }
+  alert('Cadastro feito! Verifique o email se necessário.');
+  location.href = 'login.html';
+};
+</script>
+</body>
+</html>

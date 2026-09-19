@@ -1,0 +1,39 @@
+<!DOCTYPE html>
+<html lang="pt">
+<head>
+<meta charset="UTF-8">
+<title>Dashboard</title>
+<link href="https://cdn.jsdelivr.net/npm/bootstrap@5.3.3/dist/css/bootstrap.min.css" rel="stylesheet">
+<link href="https://cdn.jsdelivr.net/npm/bootstrap-icons@1.11.3/font/bootstrap-icons.css" rel="stylesheet">
+</head>
+<body class="bg-light">
+<nav class="navbar navbar-dark bg-primary">
+  <div class="container">
+    <a class="navbar-brand" href="index.html"><i class="bi bi-shop"></i> Marketplace</a>
+    <div class="d-flex gap-2">
+      <a href="index.html" class="btn btn-light btn-sm"><i class="bi bi-house"></i> Feed</a>
+      <button class="btn btn-outline-light btn-sm" id="btnSair"><i class="bi bi-box-arrow-right"></i> Sair</button>
+    </div>
+  </div>
+</nav>
+
+<div class="container py-4">
+  <div class="row">
+    <div class="col-lg-3 mb-3">
+      <div class="list-group shadow-sm" id="menu">
+        <a class="list-group-item list-group-item-action active" data-tab="perfil"><i class="bi bi-person"></i> Meu Perfil</a>
+        <a class="list-group-item list-group-item-action" data-tab="publicar"><i class="bi bi-plus-circle"></i> Publicar Serviço</a>
+        <a class="list-group-item list-group-item-action" data-tab="meus"><i class="bi bi-briefcase"></i> Meus Serviços</a>
+        <a class="list-group-item list-group-item-action" data-tab="solicitacoes"><i class="bi bi-bell"></i> Solicitações</a>
+        <a class="list-group-item list-group-item-action" data-tab="subscricao"><i class="bi bi-star-fill"></i> Subscrição</a>
+        <a class="list-group-item list-group-item-action" data-tab="estatisticas"><i class="bi bi-bar-chart"></i> Estatísticas</a>
+      </div>
+    </div>
+    <div class="col-lg-9" id="conteudo"></div>
+  </div>
+</div>
+
+<script src="https://cdn.jsdelivr.net/npm/bootstrap@5.3.3/dist/js/bootstrap.bundle.min.js"></script>
+<script type="module" src="js/dashboard.js"></script>
+</body>
+</html>

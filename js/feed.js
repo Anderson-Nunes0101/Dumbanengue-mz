@@ -2,6 +2,16 @@ import { supabase, WHATSAPP_ADMIN } from './supabase.js';
 
 let user = null;
 let vendedorAtual = null;
+let feedState = { page: 0, limit: 9, loading: false, end: false, filtro: '', categoria: '' };
+let observer = null;
+
+// debounce helper
+function debounce(fn, wait=300){
+  let t;
+  return (...args) => { clearTimeout(t); t = setTimeout(()=>fn(...args), wait); };
+}
+
+const suggestionsEl = () => document.getElementById('searchSuggestions');
 
 // ======= SESSÃO =======
 const { data: { session } } = await supabase.auth.getSession();
@@ -25,37 +35,108 @@ function renderNav(){
   }
 }
 
-// ======= FEED =======
-async function carregarFeed(filtro=''){
-  const { data, error } = await supabase
+// ======= FEED (with pagination/infinite scroll) =======
+function renderSkeleton(count=6){
+  const feed = document.getElementById('feed');
+  for(let i=0;i<count;i++){
+    feed.insertAdjacentHTML('beforeend', `
+      <div class="col-md-6 col-lg-4">
+        <div class="card h-100 shadow-sm placeholder-glow">
+          <div class="placeholder-img"></div>
+          <div class="card-body">
+            <h5 class="placeholder col-6"></h5>
+            <p class="placeholder col-7"></p>
+          </div>
+        </div>
+      </div>
+    `);
+  }
+}
+
+async function loadNextPage(){
+  if(feedState.loading || feedState.end) return;
+  feedState.loading = true;
+  const feed = document.getElementById('feed');
+  const start = feedState.page * feedState.limit;
+  const end = start + feedState.limit - 1;
+  renderSkeleton(3);
+
+  let query = supabase
     .from('servicos')
     .select(`id, titulo, descricao, preco, fotos, latitude, longitude, endereco,
              profiles:vendedor_id (id, nome)`)
     .eq('ativo', true)
-    .order('criado_em', { ascending:false });
+    .order('criado_em', { ascending:false })
+    .range(start, end);
 
-  if(error){ console.error(error); return; }
+  if(feedState.categoria) query = query.eq('categoria_id', feedState.categoria);
 
+  const { data, error } = await query;
+    supabase.from('servicos')
+    .select(`id, titulo, descricao, preco, fotos, latitude, longitude, endereco,
+             profiles:vendedor_id (id, nome)`)
+    .eq('ativo', true)
+    .order('criado_em', { ascending:false })
+    .range(start, end);
+
+  // remove skeletons
+  document.querySelectorAll('.placeholder-glow').forEach(n => n.remove());
+
+  if(error){ console.error(error); feedState.loading = false; return; }
+  console.log('Dados carregados do feed (servicos):', data);
+
+  if(!data || data.length === 0){
+    feedState.end = true;
+    document.getElementById('vazio').classList.toggle('d-none', start < 1 ? false : true);
+    feedState.loading = false;
+    return;
+  }
+
+  // filter client-side by filtro
   const lista = data.filter(s =>
-    !filtro || s.titulo.toLowerCase().includes(filtro.toLowerCase()) ||
-    s.descricao.toLowerCase().includes(filtro.toLowerCase())
+    !feedState.filtro || s.titulo.toLowerCase().includes(feedState.filtro.toLowerCase()) ||
+    s.descricao.toLowerCase().includes(feedState.filtro.toLowerCase())
   );
 
-  const feed = document.getElementById('feed');
-  feed.innerHTML = '';
-  document.getElementById('vazio').classList.toggle('d-none', lista.length > 0);
+  // render categories to select (only once)
+  try{
+    if(!document.getElementById('filtroCategoria').dataset.loaded){
+      const { data: cats } = await supabase.from('categorias').select('*').order('nome');
+      const sel = document.getElementById('filtroCategoria');
+      cats?.forEach(c => sel.insertAdjacentHTML('beforeend', `<option value="${c.id}">${c.nome}</option>`));
+      sel.dataset.loaded = '1';
+    }
+  }catch(err){ console.warn('Erro ao carregar categorias:', err); }
 
   lista.forEach(s => {
-    const foto = s.fotos?.[0] || 'https://via.placeholder.com/400x220?text=Sem+foto';
+    // Suporta vários formatos de `fotos`: array de strings, array de objetos { publicUrl },
+    // ou string JSON armazenada por engano.
+    let foto = 'https://via.placeholder.com/400x220?text=Sem+foto';
+    const f = s.fotos;
+    try{
+      if(Array.isArray(f) && f.length){
+        if(typeof f[0] === 'string') foto = f[0];
+        else if(f[0] && (f[0].publicUrl || f[0].url)) foto = f[0].publicUrl || f[0].url;
+      } else if(typeof f === 'string' && f.trim()){
+        try{
+          const parsed = JSON.parse(f);
+          if(Array.isArray(parsed) && parsed[0]) foto = parsed[0];
+          else if(typeof parsed === 'string') foto = parsed;
+        }catch(err){
+          if(f.startsWith('http')) foto = f;
+        }
+      }
+    }catch(err){ console.warn('Erro ao processar campo fotos:', err, f); }
+    if(f && foto.includes('Sem+foto')) console.warn('Campo fotos presente mas não reconhecido:', f);
     const preco = s.preco ? `${Number(s.preco).toLocaleString('pt-AO')} mzn` : 'A combinar';
     const gps = s.latitude
       ? `https://www.google.com/maps?q=${s.latitude},${s.longitude}`
       : null;
 
     feed.insertAdjacentHTML('beforeend', `
-      <div class="col-md-6 col-lg-4">
+      <div class="col-md-6 col-lg-4 pop-in">
         <div class="card h-100 shadow-sm">
-          <img src="${foto}" class="card-img-top" style="height:200px;object-fit:cover">
+          <img src="${foto}" loading="lazy" class="card-img-top img-fade" style="height:200px;object-fit:cover" onload="this.classList.add('loaded')" onerror="this.src='https://via.placeholder.com/400x220?text=Sem+foto'">
           <div class="card-body d-flex flex-column">
             <h5 class="card-title">${s.titulo}</h5>
             <p class="small text-muted mb-1">
@@ -79,14 +160,23 @@ async function carregarFeed(filtro=''){
       </div>
     `);
   });
-
   // Eventos
-  document.querySelectorAll('.btnSolicitar').forEach(b => {
-    b.onclick = () => solicitar(b.dataset.id, b.dataset.titulo);
-  });
-  document.querySelectorAll('.linkVendedor').forEach(a => {
-    a.onclick = (e) => { e.preventDefault(); abrirVendedor(a.dataset.id, a.dataset.nome); };
-  });
+  document.querySelectorAll('.btnSolicitar').forEach(b => { b.onclick = () => solicitar(b.dataset.id, b.dataset.titulo); });
+  document.querySelectorAll('.linkVendedor').forEach(a => { a.onclick = (e) => { e.preventDefault(); abrirVendedor(a.dataset.id, a.dataset.nome); }; });
+
+  feedState.page++;
+  if(data.length < feedState.limit) feedState.end = true;
+  feedState.loading = false;
+}
+
+// IntersectionObserver to trigger next page when sentinel visible
+function setupObserver(){
+  const sentinel = document.getElementById('feed-sentinel');
+  if(observer) observer.disconnect();
+  observer = new IntersectionObserver(entries => {
+    entries.forEach(e => { if(e.isIntersecting) loadNextPage(); });
+  }, { rootMargin: '500px' });
+  if(sentinel) observer.observe(sentinel);
 }
 
 // ======= SOLICITAR =======
@@ -157,12 +247,82 @@ document.getElementById('btnEnviarAval').onclick = async () => {
 // ======= PESQUISA =======
 document.getElementById('formPesquisa').onsubmit = e => {
   e.preventDefault();
-  carregarFeed(document.getElementById('pesquisa').value);
+  feedState.filtro = document.getElementById('pesquisa').value;
+  feedState.page = 0; feedState.end = false; document.getElementById('feed').innerHTML = '';
+  loadNextPage();
 };
 
+document.getElementById('filtroCategoria').onchange = e => {
+  feedState.categoria = e.target.value;
+  feedState.page = 0; feedState.end = false; document.getElementById('feed').innerHTML = '';
+  loadNextPage();
+};
+
+// live suggestions & search-as-you-type
+async function fetchSuggestions(q){
+  const sugEl = suggestionsEl();
+  if(!q || !q.trim()){ sugEl.style.display='none'; return; }
+  try{
+    const qEsc = q.replace(/%/g,'%25').replace(/_/g,'%5F');
+    const orQuery = `titulo.ilike.%${qEsc}%,descricao.ilike.%${qEsc}%`;
+    const { data, error } = await supabase.from('servicos')
+      .select('id,titulo,descricao')
+      .or(orQuery)
+      .eq('ativo', true)
+      .order('criado_em',{ascending:false})
+      .limit(6);
+    if(error){ console.warn('Sugestões erro', error); sugEl.style.display='none'; return; }
+    sugEl.innerHTML = data.map(s => `<a class="list-group-item list-group-item-action" data-id="${s.id}">${s.titulo} <small class="text-muted d-block">${s.descricao?.slice(0,70) || ''}</small></a>`).join('');
+    sugEl.style.display = data.length? 'block' : 'none';
+    sugEl.querySelectorAll('.list-group-item').forEach(a => a.onclick = () => {
+      document.getElementById('pesquisa').value = a.textContent.trim();
+      sugEl.style.display='none';
+      feedState.filtro = document.getElementById('pesquisa').value; feedState.page=0; feedState.end=false; document.getElementById('feed').innerHTML=''; loadNextPage();
+    });
+  }catch(err){ console.warn('Sugestões exception', err); }
+}
+
+const debouncedSuggestions = debounce(q => {
+  fetchSuggestions(q);
+  // also update feed as-you-type
+  feedState.filtro = q;
+  feedState.page = 0; feedState.end = false; document.getElementById('feed').innerHTML = '';
+  loadNextPage();
+}, 300);
+
+const searchInput = document.getElementById('pesquisa');
+searchInput.addEventListener('input', e => {
+  const v = e.target.value;
+  if(!v) {
+    // empty -> restore
+    document.getElementById('searchSuggestions').style.display='none';
+    feedState.filtro = '';
+    feedState.page = 0; feedState.end = false; document.getElementById('feed').innerHTML = '';
+    loadNextPage();
+    return;
+  }
+  debouncedSuggestions(v);
+});
+
+// hide suggestions on escape or click outside
+document.addEventListener('click', e => {
+  const s = suggestionsEl();
+  if(!s) return;
+  if(!document.getElementById('formPesquisa').contains(e.target)) s.style.display='none';
+});
+document.addEventListener('keydown', e => { if(e.key === 'Escape') { const s = suggestionsEl(); if(s) s.style.display='none'; } });
+
 // ======= PARAM ?servico= =======
+// infinite scroll trigger
+// sentinel element used by IntersectionObserver
+const sentinelEl = document.createElement('div'); sentinelEl.id='feed-sentinel'; document.body.appendChild(sentinelEl);
+
+
 const params = new URLSearchParams(location.search);
 if(params.get('servico')){
-  // rola/realça — simplificado
-  setTimeout(() => carregarFeed(), 300);
-} else carregarFeed();
+  feedState.filtro = '';
+  setTimeout(() => { feedState.page = 0; feedState.end = false; document.getElementById('feed').innerHTML=''; loadNextPage(); }, 300);
+} else {
+  loadNextPage();
+  setupObserver();
+}

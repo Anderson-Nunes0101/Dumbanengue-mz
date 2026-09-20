@@ -66,6 +66,10 @@ async function tabPublicar(c){
           </select>
           <label class="form-label">Fotos (máx 5)</label>
           <input type="file" class="form-control mb-2" id="fotos" accept="image/*" multiple>
+          <div id="previewContainer" class="mb-2 d-flex gap-2 flex-wrap"></div>
+          <div class="progress mb-2" style="height:8px;display:none" id="uploadProgress">
+            <div class="progress-bar" role="progressbar" style="width:0%"></div>
+          </div>
           <label class="form-label">Localização</label>
           <input class="form-control mb-1" id="endereco" placeholder="Ex: Maputo,Marracuene">
           <button type="button" class="btn btn-outline-secondary btn-sm mb-2" id="btnGeo">
@@ -88,6 +92,45 @@ async function tabPublicar(c){
     });
   };
 
+  const fotosInput = document.getElementById('fotos');
+  const previewContainer = document.getElementById('previewContainer');
+  let filesSelected = [];
+  function renderPreviews(){
+    previewContainer.innerHTML = '';
+    filesSelected.forEach((file, idx) => {
+      const reader = new FileReader();
+      const box = document.createElement('div'); box.className='border rounded p-1 d-inline-block';
+      reader.onload = ev => {
+        box.innerHTML = `
+          <img src="${ev.target.result}" style="width:100%;height:100%;object-fit:cover;border-radius:6px">
+          <div class="preview-actions">
+            <button class="btn btn-sm btn-light btn-move" data-dir="-1">◀</button>
+            <button class="btn btn-sm btn-light btn-move" data-dir="1">▶</button>
+            <button class="btn btn-sm btn-danger btn-remove">✕</button>
+          </div>
+          <div class="preview-badge">Pronto</div>
+        `;
+        // attach action handlers for this box (capture idx)
+        const removeBtn = box.querySelector('.btn-remove');
+        const moveBtns = box.querySelectorAll('.btn-move');
+        removeBtn.onclick = () => { filesSelected.splice(idx,1); renderPreviews(); fotosInput.value=''; };
+        moveBtns.forEach(mb => mb.onclick = () => {
+          const dir = +mb.dataset.dir; const j = idx + dir; if(j<0||j>=filesSelected.length) return;
+          const tmp = filesSelected[idx]; filesSelected[idx] = filesSelected[j]; filesSelected[j] = tmp; renderPreviews(); fotosInput.value='';
+        });
+      };
+      reader.readAsDataURL(file);
+      previewContainer.appendChild(box);
+    });
+  }
+
+  fotosInput.onchange = () => {
+    const files = Array.from(fotosInput.files);
+    if(files.length > 5){ alert('Máximo 5 fotos'); fotosInput.value=''; return; }
+    filesSelected = files;
+    renderPreviews();
+  };
+
   document.getElementById('formServico').onsubmit = async e => {
     e.preventDefault();
     const f = new FormData(e.target);
@@ -95,16 +138,40 @@ async function tabPublicar(c){
     if(files.length > 5){ alert('Máximo 5 fotos'); return; }
 
     const urls = [];
-    for(const file of files){
-      const path = `${user.id}/${Date.now()}_${file.name}`;
-      const { error } = await supabase.storage.from('servicos').upload(path, file);
-      if(!error){
+    const uploadErrors = [];
+    const progressEl = document.getElementById('uploadProgress');
+    const progressBar = progressEl.querySelector('.progress-bar');
+    if(filesSelected.length) { progressEl.style.display='block'; progressBar.style.width='0%'; }
+    let uploadedCount = 0;
+
+    for(const file of filesSelected){
+      // sanitiza nome de ficheiro para evitar caracteres problemáticos
+      const safeName = file.name.replace(/[^a-zA-Z0-9.\-_]/g, '_');
+      const path = `${user.id}/${Date.now()}_${safeName}`;
+      const { data: upData, error: upError } = await supabase.storage.from('servicos').upload(path, file);
+      console.log('Upload result for', path, upData, upError);
+      if(!upError && upData){
         const { data } = supabase.storage.from('servicos').getPublicUrl(path);
-        urls.push(data.publicUrl);
+        if(data?.publicUrl) urls.push(data.publicUrl);
+        else uploadErrors.push({ path, message: 'Sem publicUrl retornada' });
+      } else {
+        uploadErrors.push({ path, message: upError?.message || String(upError) });
+      }
+      // atualiza progresso baseado em arquivos completos
+      if(filesSelected.length){ uploadedCount++; const pct = Math.round((uploadedCount/filesSelected.length)*100); progressBar.style.width = pct + '%';
+        // update badge for this index if present
+        const badge = previewContainer.querySelector(`.preview-badge[data-i="${uploadedCount-1}"]`);
+        if(badge) badge.textContent = upError ? 'Erro' : 'OK';
       }
     }
+    console.log('URLs das fotos antes de inserir serviço:', urls);
+    // lista ficheiros no bucket para diagnóstico
+    try{
+      const { data: listData, error: listError } = await supabase.storage.from('servicos').list(user.id);
+      console.log('Lista de ficheiros no bucket (pasta do user):', listData, listError);
+    }catch(err){ console.warn('Erro ao listar ficheiros do bucket:', err); }
 
-    const { error } = await supabase.from('servicos').insert({
+    const { data: insertData, error: insertError } = await supabase.from('servicos').insert({
       vendedor_id: user.id,
       titulo: f.get('titulo'),
       descricao: f.get('descricao'),
@@ -115,9 +182,15 @@ async function tabPublicar(c){
       latitude: parseFloat(document.getElementById('lat').value) || null,
       longitude: parseFloat(document.getElementById('lng').value) || null
     });
-    document.getElementById('msgPub').innerHTML = error
-      ? `<div class="alert alert-danger">${error.message}</div>`
-      : `<div class="alert alert-success">Publicado com sucesso!</div>`;
+    console.log('Resultado insert servicos:', insertData, insertError);
+    if(uploadErrors.length) console.warn('Erros de upload ocorridos:', uploadErrors);
+    document.getElementById('msgPub').innerHTML = insertError
+      ? `<div class=\"alert alert-danger\">${insertError.message}</div>`
+      : `<div class=\"alert alert-success\">Publicado com sucesso! ${uploadErrors.length?'<br><small class=\"text-warning\">Algumas fotos não foram carregadas.</small>':''}</div>`;
+    if(!insertError){
+      // redireciona automaticamente para o feed para ver o serviço publicado
+      setTimeout(() => { location.href = 'index.html'; }, 1100);
+    }
   };
 }
 
@@ -131,8 +204,10 @@ async function tabMeus(c){
     </div></div>
   `).join('') : '<p class="text-muted">Nada publicado.</p>'}`;
   document.querySelectorAll('.btnDel').forEach(b => b.onclick = async () => {
+    const id = b.dataset.id;
+    console.log('Solicita eliminar serviço id=', id);
     if(!confirm('Eliminar?')) return;
-    await supabase.from('servicos').delete().eq('id', b.dataset.id);
+    await supabase.from('servicos').delete().eq('id', Number(id));
     tabMeus(c);
   });
 }

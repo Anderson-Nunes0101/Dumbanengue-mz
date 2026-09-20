@@ -17,8 +17,14 @@
       <span class="navbar-toggler-icon"></span>
     </button>
     <div class="collapse navbar-collapse" id="nav">
-      <form class="d-flex ms-auto me-3 my-2 my-lg-0" id="formPesquisa">
-        <input class="form-control me-2" id="pesquisa" placeholder="Pesquisar serviços...">
+      <form class="d-flex ms-auto me-3 my-2 my-lg-0 position-relative" id="formPesquisa">
+        <div style="position:relative">
+          <input class="form-control me-2" id="pesquisa" placeholder="Pesquisar serviços...">
+          <div id="searchSuggestions" class="list-group position-absolute" style="z-index:1200;left:0;right:0;display:none"></div>
+        </div>
+        <select id="filtroCategoria" class="form-select me-2" style="max-width:180px">
+          <option value="">Todas as categorias</option>
+        </select>
         <button class="btn btn-light"><i class="bi bi-search"></i></button>
       </form>
       <div id="navAuth" class="d-flex gap-2"></div>

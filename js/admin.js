@@ -128,6 +128,9 @@ async function renderPedidos(){
   });
   document.querySelectorAll('.btnRec').forEach(b => b.onclick = async () => {
     await supabase.from('pedidos_subscricao').update({ status:'recusado' }).eq('id', b.dataset.id);
+    await supabase.from('profiles').update({
+      subscricao_ativa: false, subscricao_expira_em: null
+    }).eq('id', uid);
     renderPedidos();
   });
 }

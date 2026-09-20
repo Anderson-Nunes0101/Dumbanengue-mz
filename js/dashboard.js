@@ -59,7 +59,7 @@ async function tabPublicar(c){
         <form id="formServico">
           <input class="form-control mb-2" name="titulo" placeholder="Título" required>
           <textarea class="form-control mb-2" name="descricao" placeholder="Descrição, preços, etc." rows="3" required></textarea>
-          <input class="form-control mb-2" name="preco" type="number" step="0.01" placeholder="Preço (Kz)">
+          <input class="form-control mb-2" name="preco" type="number" step="0.01" placeholder="Preço (mzn)">
           <select class="form-select mb-2" name="categoria_id" required>
             <option value="">Categoria...</option>
             ${cats.map(x=>`<option value="${x.id}">${x.nome}</option>`).join('')}
@@ -67,7 +67,7 @@ async function tabPublicar(c){
           <label class="form-label">Fotos (máx 5)</label>
           <input type="file" class="form-control mb-2" id="fotos" accept="image/*" multiple>
           <label class="form-label">Localização</label>
-          <input class="form-control mb-1" id="endereco" placeholder="Ex: Luanda, Talatona">
+          <input class="form-control mb-1" id="endereco" placeholder="Ex: Maputo,Marracuene">
           <button type="button" class="btn btn-outline-secondary btn-sm mb-2" id="btnGeo">
             <i class="bi bi-geo-alt"></i> Usar minha localização atual
           </button>

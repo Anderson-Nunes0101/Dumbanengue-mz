@@ -47,7 +47,7 @@ async function carregarFeed(filtro=''){
 
   lista.forEach(s => {
     const foto = s.fotos?.[0] || 'https://via.placeholder.com/400x220?text=Sem+foto';
-    const preco = s.preco ? `${Number(s.preco).toLocaleString('pt-AO')} Kz` : 'A combinar';
+    const preco = s.preco ? `${Number(s.preco).toLocaleString('pt-AO')} mzn` : 'A combinar';
     const gps = s.latitude
       ? `https://www.google.com/maps?q=${s.latitude},${s.longitude}`
       : null;

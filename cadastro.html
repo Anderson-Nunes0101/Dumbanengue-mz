@@ -6,7 +6,7 @@
 <title>Cadastro</title>
 <link href="https://cdn.jsdelivr.net/npm/bootstrap@5.3.3/dist/css/bootstrap.min.css" rel="stylesheet">
 </head>
-<body class="bg-light d-flex align-items-center" style="min-height:100vh">
+<body class="bg-light d-flex flex-column align-items-center" style="min-height:100vh">
 <div class="container" style="max-width:520px">
   <div class="card shadow">
     <div class="card-body p-4">
@@ -51,8 +51,17 @@ document.getElementById('formCadastro').onsubmit = async e => {
     }}
   });
   if(error){ const m=document.getElementById('msg'); m.textContent=error.message; m.classList.remove('d-none'); return; }
+  /*
+  Comentado: notificar verificação por email. Permitimos tentar login imediato após cadastro.
   alert('Cadastro feito! Verifique o email se necessário.');
   location.href = 'login.html';
+  */
+  // tentar login automático (se possível) para permitir uso sem confirmação de email
+  try{
+    const { error: e2 } = await supabase.auth.signInWithPassword({ email: f.get('email'), password: f.get('senha') });
+    if(!e2) location.href = 'dashboard.html';
+    else location.href = 'login.html';
+  }catch(err){ console.warn('Login automático falhou', err); location.href = 'login.html'; }
 };
 </script>
 <footer class="text-center py-3 mt-4">

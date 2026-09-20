@@ -4,6 +4,7 @@ let user = null;
 let vendedorAtual = null;
 let feedState = { page: 0, limit: 9, loading: false, end: false, filtro: '', categoria: '' };
 let observer = null;
+const servicesCache = {};
 
 // debounce helper
 function debounce(fn, wait=300){
@@ -72,12 +73,6 @@ async function loadNextPage(){
   if(feedState.categoria) query = query.eq('categoria_id', feedState.categoria);
 
   const { data, error } = await query;
-    supabase.from('servicos')
-    .select(`id, titulo, descricao, preco, fotos, latitude, longitude, endereco,
-             profiles:vendedor_id (id, nome)`)
-    .eq('ativo', true)
-    .order('criado_em', { ascending:false })
-    .range(start, end);
 
   // remove skeletons
   document.querySelectorAll('.placeholder-glow').forEach(n => n.remove());
@@ -134,11 +129,11 @@ async function loadNextPage(){
       : null;
 
     feed.insertAdjacentHTML('beforeend', `
-      <div class="col-md-6 col-lg-4 pop-in">
+      <div class="col-md-6 col-lg-4 pop-in" data-id="${s.id}">
         <div class="card h-100 shadow-sm">
-          <img src="${foto}" loading="lazy" class="card-img-top img-fade" style="height:200px;object-fit:cover" onload="this.classList.add('loaded')" onerror="this.src='https://via.placeholder.com/400x220?text=Sem+foto'">
+          <img src="${foto}" loading="lazy" data-servico="${s.id}" class="card-img-top img-fade openServico" style="height:200px;object-fit:cover" onload="this.classList.add('loaded')" onerror="this.src='https://via.placeholder.com/400x220?text=Sem+foto'">
           <div class="card-body d-flex flex-column">
-            <h5 class="card-title">${s.titulo}</h5>
+            <h5 class="card-title openServico" data-servico="${s.id}">${s.titulo}</h5>
             <p class="small text-muted mb-1">
               <i class="bi bi-person"></i>
               <a href="#" class="linkVendedor text-decoration-none" data-id="${s.profiles.id}" data-nome="${s.profiles.nome}">
@@ -159,10 +154,24 @@ async function loadNextPage(){
         </div>
       </div>
     `);
+    // cache service
+    servicesCache[s.id] = s;
   });
   // Eventos
   document.querySelectorAll('.btnSolicitar').forEach(b => { b.onclick = () => solicitar(b.dataset.id, b.dataset.titulo); });
   document.querySelectorAll('.linkVendedor').forEach(a => { a.onclick = (e) => { e.preventDefault(); abrirVendedor(a.dataset.id, a.dataset.nome); }; });
+  // open detail on image/title click
+  document.querySelectorAll('.openServico').forEach(el => {
+    if(el.dataset.bound) return; el.dataset.bound = '1';
+    el.onclick = (e) => { e.preventDefault(); const id = el.dataset.servico; openServiceModal(id); };
+  });
+
+  // if page requested a specific service, try to open it when available
+  if(feedState.targetServiceId){
+    const id = feedState.targetServiceId;
+    const el = document.querySelector(`[data-id="${id}"]`);
+    if(el){ el.scrollIntoView({behavior:'smooth', block:'center'}); openServiceModal(id); feedState.targetServiceId = null; }
+  }
 
   feedState.page++;
   if(data.length < feedState.limit) feedState.end = true;
@@ -177,6 +186,51 @@ function setupObserver(){
     entries.forEach(e => { if(e.isIntersecting) loadNextPage(); });
   }, { rootMargin: '500px' });
   if(sentinel) observer.observe(sentinel);
+}
+
+// Open service detail modal (fetch if not cached)
+async function openServiceModal(id){
+  if(!id) return;
+  let s = servicesCache[id];
+  if(!s){
+    const { data, error } = await supabase.from('servicos').select('*').eq('id', id).single();
+    if(error || !data){ console.warn('Serviço não encontrado', error); return; }
+    s = data; servicesCache[id] = s;
+  }
+
+  const fotoMain = document.getElementById('servicoImgMain');
+  const thumbs = document.getElementById('servicoThumbs');
+  const tituloH = document.getElementById('servicoTituloH');
+  const vendedorEl = document.getElementById('servicoVendedor');
+  const precoEl = document.getElementById('servicoPreco');
+  const descEl = document.getElementById('servicoDescricao');
+  const endEl = document.getElementById('servicoEndereco');
+
+  const fotos = Array.isArray(s.fotos) ? s.fotos : (typeof s.fotos==='string' ? (JSON.parse(s.fotos||'[]')||[]) : []);
+  const main = fotos[0] || 'https://via.placeholder.com/800x450?text=Sem+foto';
+  fotoMain.src = main;
+  thumbs.innerHTML = '';
+  fotos.forEach((u, i) => {
+    const b = document.createElement('div'); b.style.width='72px'; b.style.height='72px'; b.className='border rounded';
+    b.innerHTML = `<img src="${u}" style="width:100%;height:100%;object-fit:cover;border-radius:6px;cursor:pointer">`;
+    b.firstChild.onclick = () => { fotoMain.src = u; };
+    thumbs.appendChild(b);
+  });
+
+  tituloH.textContent = s.titulo;
+  const vendorId = s.profiles?.id || s.vendedor_id || null;
+  const vendorName = s.profiles?.nome || s.vendedor_nome || 'Vendedor';
+  vendedorEl.innerHTML = `<a href="#" class="text-decoration-none" id="linkVendedorModal">${vendorName}</a>`;
+  const linkVend = document.getElementById('linkVendedorModal');
+  if(linkVend) linkVend.onclick = (ev) => { ev.preventDefault(); if(vendorId) abrirVendedor(vendorId, vendorName); };
+  precoEl.textContent = s.preco ? `${Number(s.preco).toLocaleString('pt-AO')} mzn` : 'A combinar';
+  descEl.textContent = s.descricao || '';
+  endEl.innerHTML = s.endereco ? `<i class="bi bi-geo-alt-fill text-danger"></i> <a href="https://www.google.com/maps?q=${s.latitude || ''},${s.longitude || ''}" target="_blank">${s.endereco}</a>` : '';
+
+  // bind solicitar button in modal
+  document.getElementById('btnSolicitarModal').onclick = () => solicitar(id, s.titulo);
+
+  new bootstrap.Modal(document.getElementById('modalServico')).show();
 }
 
 // ======= SOLICITAR =======
@@ -321,7 +375,9 @@ const sentinelEl = document.createElement('div'); sentinelEl.id='feed-sentinel';
 const params = new URLSearchParams(location.search);
 if(params.get('servico')){
   feedState.filtro = '';
+  feedState.targetServiceId = params.get('servico');
   setTimeout(() => { feedState.page = 0; feedState.end = false; document.getElementById('feed').innerHTML=''; loadNextPage(); }, 300);
+  setTimeout(() => { setupObserver(); }, 800);
 } else {
   loadNextPage();
   setupObserver();

@@ -131,9 +131,9 @@ async function loadNextPage(){
     feed.insertAdjacentHTML('beforeend', `
       <div class="col-md-6 col-lg-4 pop-in" data-id="${s.id}">
         <div class="card h-100 shadow-sm">
-          <img src="${foto}" loading="lazy" data-servico="${s.id}" class="card-img-top img-fade openServico" style="height:200px;object-fit:cover" onload="this.classList.add('loaded')" onerror="this.src='https://via.placeholder.com/400x220?text=Sem+foto'">
+          <a href="servico.html?servico=${s.id}"><img src="${foto}" loading="lazy" data-servico="${s.id}" class="card-img-top img-fade" style="height:200px;object-fit:cover" onload="this.classList.add('loaded')" onerror="this.src='https://via.placeholder.com/400x220?text=Sem+foto'"></a>
           <div class="card-body d-flex flex-column">
-            <h5 class="card-title openServico" data-servico="${s.id}">${s.titulo}</h5>
+            <h5 class="card-title"><a href="servico.html?servico=${s.id}" class="openServico text-decoration-none text-dark" data-servico="${s.id}">${s.titulo}</a></h5>
             <p class="small text-muted mb-1">
               <i class="bi bi-person"></i>
               <a href="#" class="linkVendedor text-decoration-none" data-id="${s.profiles.id}" data-nome="${s.profiles.nome}">
@@ -160,17 +160,36 @@ async function loadNextPage(){
   // Eventos
   document.querySelectorAll('.btnSolicitar').forEach(b => { b.onclick = () => solicitar(b.dataset.id, b.dataset.titulo); });
   document.querySelectorAll('.linkVendedor').forEach(a => { a.onclick = (e) => { e.preventDefault(); abrirVendedor(a.dataset.id, a.dataset.nome); }; });
-  // open detail on image/title click
-  document.querySelectorAll('.openServico').forEach(el => {
-    if(el.dataset.bound) return; el.dataset.bound = '1';
-    el.onclick = (e) => { e.preventDefault(); const id = el.dataset.servico; openServiceModal(id); };
-  });
+  // open detail on image/title click (delegation fallback)
+  try{
+    const feedEl = document.getElementById('feed');
+    if(feedEl && !feedEl.dataset.delegation){
+      feedEl.addEventListener('click', e => {
+        // allow anchor links to behave normally
+        if(e.target.closest('a')) return;
+        const img = e.target.closest('[data-servico]');
+        if(img && img.dataset && img.dataset.servico){ console.log('delegation: img (non-link) click', img.dataset.servico); return; }
+        const title = e.target.closest('.openServico');
+        if(title && title.dataset && title.dataset.servico){ console.log('delegation: title (non-link) click', title.dataset.servico); return; }
+        const card = e.target.closest('[data-id]');
+        if(card && card.dataset && card.dataset.id){ console.log('delegation: card click', card.dataset.id); return; }
+        console.log('delegation: click no match, target=', e.target);
+      });
+      feedEl.dataset.delegation = '1';
+      console.log('Delegation handler attached to #feed');
+    }
+  }catch(err){ console.warn('Erro ao adicionar delegation handler:', err); }
 
   // if page requested a specific service, try to open it when available
   if(feedState.targetServiceId){
     const id = feedState.targetServiceId;
     const el = document.querySelector(`[data-id="${id}"]`);
-    if(el){ el.scrollIntoView({behavior:'smooth', block:'center'}); openServiceModal(id); feedState.targetServiceId = null; }
+    if(el){ el.scrollIntoView({behavior:'smooth', block:'center'}); location.href = `servico.html?servico=${id}`; feedState.targetServiceId = null; }
+    else {
+      console.log('Target service requested not present in DOM, navigating directly to servico page for id', id);
+      location.href = `servico.html?servico=${id}`;
+      feedState.targetServiceId = null;
+    }
   }
 
   feedState.page++;
@@ -213,7 +232,7 @@ async function openServiceModal(id){
   fotos.forEach((u, i) => {
     const b = document.createElement('div'); b.style.width='72px'; b.style.height='72px'; b.className='border rounded';
     b.innerHTML = `<img src="${u}" style="width:100%;height:100%;object-fit:cover;border-radius:6px;cursor:pointer">`;
-    b.firstChild.onclick = () => { fotoMain.src = u; };
+    const imgEl = b.querySelector('img'); if(imgEl) imgEl.onclick = () => { fotoMain.src = u; };
     thumbs.appendChild(b);
   });
 
@@ -228,8 +247,8 @@ async function openServiceModal(id){
   endEl.innerHTML = s.endereco ? `<i class="bi bi-geo-alt-fill text-danger"></i> <a href="https://www.google.com/maps?q=${s.latitude || ''},${s.longitude || ''}" target="_blank">${s.endereco}</a>` : '';
 
   // bind solicitar button in modal
-  document.getElementById('btnSolicitarModal').onclick = () => solicitar(id, s.titulo);
-
+  const btnSol = document.getElementById('btnSolicitarModal'); if(btnSol) btnSol.onclick = () => solicitar(id, s.titulo);
+  console.log('Abrindo modal para serviço', id);
   new bootstrap.Modal(document.getElementById('modalServico')).show();
 }
 

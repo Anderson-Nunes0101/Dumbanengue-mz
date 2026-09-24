@@ -5,36 +5,39 @@
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>Cadastro</title>
 <link href="https://cdn.jsdelivr.net/npm/bootstrap@5.3.3/dist/css/bootstrap.min.css" rel="stylesheet">
+<link rel="stylesheet" href="css/style.css">
 </head>
-<body class="bg-light d-flex flex-column align-items-center" style="min-height:100vh">
-<div class="container" style="max-width:520px">
-  <div class="card shadow">
-    <div class="card-body p-4">
-      <h4 class="text-center mb-3">Criar Conta</h4>
-      <form id="formCadastro">
-        <div class="mb-2"><input class="form-control" name="nome" placeholder="Nome completo" required></div>
-        <div class="mb-2">
-          <select class="form-select" name="genero" required>
-            <option value="">Género...</option>
-            <option value="masculino">Masculino</option>
-            <option value="feminino">Feminino</option>
-            <option value="outro">Outro</option>
-          </select>
-        </div>
-        <div class="mb-2"><input class="form-control" name="numero" placeholder="Número de telefone" required></div>
-        <div class="mb-2"><input type="email" class="form-control" name="email" placeholder="Email" required></div>
-        <div class="mb-2"><input type="password" class="form-control" name="senha" placeholder="Senha (mín 6)" minlength="6" required></div>
-        <div class="mb-3">
-          <label class="form-label">Tipo de conta</label>
-          <select class="form-select" name="role" required>
-            <option value="cliente">Cliente</option>
-            <option value="vendedor">Vendedor</option>
-          </select>
-        </div>
-        <button class="btn btn-primary w-100">Cadastrar</button>
-      </form>
-      <p class="text-center mt-3 mb-0">Já tem conta? <a href="login.html">Entrar</a></p>
-      <div id="msg" class="alert alert-danger mt-3 d-none"></div>
+<body class="auth-page">
+<div class="auth-shell">
+  <div class="container auth-container auth-container-md">
+    <div class="card shadow auth-card">
+      <div class="card-body p-4">
+        <h4 class="text-center mb-3">Criar Conta</h4>
+        <form id="formCadastro">
+          <div class="mb-2"><input class="form-control" name="nome" placeholder="Nome completo" required></div>
+          <div class="mb-2">
+            <select class="form-select" name="genero" required>
+              <option value="">Género...</option>
+              <option value="masculino">Masculino</option>
+              <option value="feminino">Feminino</option>
+              <option value="outro">Outro</option>
+            </select>
+          </div>
+          <div class="mb-2"><input class="form-control" name="numero" placeholder="Número de telefone" required></div>
+          <div class="mb-2"><input type="email" class="form-control" name="email" placeholder="Email" required></div>
+          <div class="mb-2"><input type="password" class="form-control" name="senha" placeholder="Senha (mín 6)" minlength="6" required></div>
+          <div class="mb-3">
+            <label class="form-label">Tipo de conta</label>
+            <select class="form-select" name="role" required>
+              <option value="cliente">Cliente</option>
+              <option value="vendedor">Vendedor</option>
+            </select>
+          </div>
+          <button class="btn btn-primary w-100">Cadastrar</button>
+        </form>
+        <p class="text-center mt-3 mb-0">Já tem conta? <a href="login.html">Entrar</a></p>
+        <div id="msg" class="alert alert-danger mt-3 d-none"></div>
+      </div>
     </div>
   </div>
 </div>
@@ -43,19 +46,32 @@ import { supabase } from './js/supabase.js';
 document.getElementById('formCadastro').onsubmit = async e => {
   e.preventDefault();
   const f = new FormData(e.target);
+  const email = f.get('email');
+  // verifica se já existe um perfil com este email para evitar tentativas repetidas (rate limit)
+  try{
+    const { data: existing } = await supabase.from('profiles').select('id').eq('email', email).single();
+    if(existing){ const m=document.getElementById('msg'); m.textContent='Email já cadastrado. Faça login ou recupere a senha.'; m.classList.remove('d-none'); return; }
+  }catch(err){ // se a query falhar, apenas logamos e seguimos
+    console.warn('Verificação de email falhou', err);
+  }
+
+  // checar se veio um código de convite na query string
+  const params = new URLSearchParams(location.search);
+  const conviteUsado = params.get('ref') || params.get('convite') || params.get('c') || null;
+
   const { error } = await supabase.auth.signUp({
-    email: f.get('email'), password: f.get('senha'),
-    options: { data: {
+    email: email, password: f.get('senha'),
+    options: { data: Object.assign({
       nome: f.get('nome'), genero: f.get('genero'),
       numero: f.get('numero'), role: f.get('role')
-    }}
+    }, conviteUsado ? { convite_codigo_usado: conviteUsado } : {}) }
   });
   if(error){ const m=document.getElementById('msg'); m.textContent=error.message; m.classList.remove('d-none'); return; }
-  /*
-  Comentado: notificar verificação por email. Permitimos tentar login imediato após cadastro.
+  
+ 
   alert('Cadastro feito! Verifique o email se necessário.');
   location.href = 'login.html';
-  */
+  
   // tentar login automático (se possível) para permitir uso sem confirmação de email
   try{
     const { error: e2 } = await supabase.auth.signInWithPassword({ email: f.get('email'), password: f.get('senha') });

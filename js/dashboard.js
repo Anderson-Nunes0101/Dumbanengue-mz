@@ -1,55 +1,189 @@
-import { supabase, WHATSAPP_ADMIN, PRECO_SUBSCRICAO } from './supabase.js';
+import { supabase, WHATSAPP_ADMIN, PRECO_SUBSCRICAO, announceText } from './supabase.js';
 
-let user, perfil;
+let user = null;
+let perfil = null;
 
-const { data:{ session } } = await supabase.auth.getSession();
-if(!session){ location.href = 'login.html'; }
+const { data: { session } } = await supabase.auth.getSession();
+if (!session) {
+  location.href = 'login.html';
+}
 user = session.user;
 
-const { data: p } = await supabase.from('profiles').select('*').eq('id', user.id).single();
-perfil = p;
+async function carregarPerfil() {
+  const { data: p, error } = await supabase.from('profiles').select('*').eq('id', user.id).maybeSingle();
+  if (error || !p) {
+    alert('Não foi possível carregar o perfil.');
+    await supabase.auth.signOut();
+    location.href = 'login.html';
+    return;
+  }
+  perfil = p;
 
-// Render inicial
-document.querySelectorAll('#menu a').forEach(a => a.onclick = () => {
-  document.querySelectorAll('#menu a').forEach(x=>x.classList.remove('active'));
-  a.classList.add('active');
-  render(a.dataset.tab);
+  if (!perfil.convite_codigo) {
+    const code = `DUM-${Math.random().toString(36).slice(2, 8).toUpperCase()}`;
+    await supabase.from('profiles').update({ convite_codigo: code }).eq('id', user.id);
+    perfil.convite_codigo = code;
+  }
+}
+
+await carregarPerfil();
+
+function formatDate(value) {
+  if (!value) return '—';
+  const d = new Date(value);
+  return Number.isNaN(d.getTime()) ? '—' : d.toLocaleString('pt-AO', { dateStyle: 'short', timeStyle: 'short' });
+}
+
+function statusBadge(status = 'pendente') {
+  const normalized = (status || 'pendente').toLowerCase();
+  const map = {
+    pendente: 'warning',
+    aceita: 'info',
+    aceito: 'info',
+    aceite: 'info',
+    aprovado: 'success',
+    aprovada: 'success',
+    concluida: 'success',
+    concluido: 'success',
+    recusada: 'danger',
+    recusado: 'danger'
+  };
+  const color = map[normalized] || 'secondary';
+  return `<span class="badge bg-${color}">${status || 'pendente'}</span>`;
+}
+
+function normalizeId(value) {
+  if (value === null || value === undefined) return null;
+  const id = String(value).trim();
+  return id ? id : null;
+}
+
+function showToast(msg, tipo = 'success') {
+  const existing = document.querySelector('.flash');
+  if (existing) existing.remove();
+  const el = document.createElement('div');
+  el.className = `flash alert alert-${tipo === 'danger' ? 'danger' : 'success'} shadow-sm`;
+  el.textContent = msg;
+  document.body.appendChild(el);
+  setTimeout(() => el.remove(), 2500);
+  try { announceText(String(msg)); } catch (e) { /* ignore speech errors */ }
+}
+
+function normalizeStatusLabel(status) {
+  const value = String(status || 'pendente').trim().toLowerCase();
+  if (value === 'aceita' || value === 'aceite' || value === 'aceito') return 'aceite';
+  if (value === 'recusada' || value === 'recusado') return 'recusado';
+  if (value === 'concluida' || value === 'concluido') return 'concluido';
+  return 'pendente';
+}
+
+function render(tab) {
+  const c = document.getElementById('conteudo');
+  if (tab === 'perfil') return tabPerfil(c);
+  if (tab === 'publicar') return tabPublicar(c);
+  if (tab === 'meus') return tabMeus(c);
+  if (tab === 'solicitacoes') return tabSolicitacoes(c);
+  if (tab === 'subscricao') return tabSubscricao(c);
+  if (tab === 'estatisticas') return tabEstatisticas(c);
+}
+
+document.querySelectorAll('#menu a').forEach(a => {
+  a.onclick = () => {
+    document.querySelectorAll('#menu a').forEach(x => x.classList.remove('active'));
+    a.classList.add('active');
+    render(a.dataset.tab);
+  };
 });
 
 document.getElementById('btnSair').onclick = async () => {
-  await supabase.auth.signOut(); location.href='login.html';
+  await supabase.auth.signOut();
+  location.href = 'login.html';
 };
 
-function render(tab){
-  const c = document.getElementById('conteudo');
-  if(tab==='perfil') return tabPerfil(c);
-  if(tab==='publicar') return tabPublicar(c);
-  if(tab==='meus') return tabMeus(c);
-  if(tab==='solicitacoes') return tabSolicitacoes(c);
-  if(tab==='subscricao') return tabSubscricao(c);
-  if(tab==='estatisticas') return tabEstatisticas(c);
-}
 render('perfil');
 
-/* ---------- PERFIL ---------- */
-function tabPerfil(c){
+function tabPerfil(c) {
+  const expiracao = perfil.subscricao_expira_em ? formatDate(perfil.subscricao_expira_em) : 'Sem prazo';
   c.innerHTML = `
-    <div class="card shadow-sm">
+    <div class="card shadow-sm border-0">
       <div class="card-body">
         <h5>Meu Perfil</h5>
-        <p><strong>Nome:</strong> ${perfil.nome}</p>
-        <p><strong>Email:</strong> ${perfil.email}</p>
-        <p><strong>Telefone:</strong> ${perfil.numero}</p>
-        <p><strong>Tipo:</strong> <span class="badge bg-info">${perfil.role}</span></p>
-        <p><strong>Subscrição:</strong> ${perfil.subscricao_ativa ? '<span class="badge bg-success">Ativa</span>' : '<span class="badge bg-secondary">Inativa</span>'}</p>
+        <div class="row g-3">
+          <div class="col-md-6">
+            <p><strong>Nome:</strong> ${perfil.nome || '—'}</p>
+            <p><strong>Email:</strong> ${perfil.email || '—'}</p>
+            <p><strong>Telefone:</strong> ${perfil.numero || '—'}</p>
+            <p><strong>Tipo:</strong> <span class="badge bg-info text-dark">${perfil.role}</span></p>
+          </div>
+          <div class="col-md-6">
+                    <p><strong>Subscrição:</strong> ${perfil.subscricao_ativa ? '<span class="badge bg-success">Ativa</span>' : '<span class="badge bg-secondary">Inativa</span>'}</p>
+                    <p><strong>Expira em:</strong> ${expiracao}</p>
+                    <p><strong>Código de convite:</strong> <code id="conviteCodigo">${perfil.convite_codigo || '—'}</code></p>
+                    ${perfil.role === 'vendedor' ? `
+                      <div class="d-flex gap-2 align-items-center mb-2">
+                        <button class="btn btn-outline-primary btn-sm" id="btnCopiarCodigo">Copiar código</button>
+                        <button class="btn btn-outline-secondary btn-sm" id="btnCopiarLink">Copiar link</button>
+                      </div>
+                      <div class="small text-muted">Registados via seu link: <strong id="convitesCount">0</strong></div>
+                    ` : ''}
+          </div>
+        </div>
       </div>
     </div>`;
+
+  const btnCopiar = document.getElementById('btnCopiarCodigo');
+  if (btnCopiar) {
+    btnCopiar.onclick = async () => {
+      if (!perfil.convite_codigo) return;
+      try {
+        await navigator.clipboard.writeText(perfil.convite_codigo);
+        showToast('Código copiado!');
+        announceText('Código copiado');
+      } catch (err) {
+        showToast('Código disponível no perfil.', 'danger');
+      }
+    };
+  }
+
+  // se for vendedor, configurar cópia do link e mostrar contagem de registos via código
+  const btnCopiarLink = document.getElementById('btnCopiarLink');
+  const convitesCountEl = document.getElementById('convitesCount');
+  if (btnCopiarLink) {
+    const base = location.origin + location.pathname.replace(/\/[^/]*$/, '/');
+    const inviteUrl = `${base}cadastro.html?ref=${perfil.convite_codigo}`;
+    btnCopiarLink.onclick = async () => {
+      try {
+        await navigator.clipboard.writeText(inviteUrl);
+        showToast('Link copiado!');
+        announceText('Link copiado');
+      } catch (err) {
+        showToast('Não foi possível copiar o link.', 'danger');
+      }
+    };
+
+    (async () => {
+      try {
+        if (perfil.convite_codigo) {
+          const { count } = await supabase.from('profiles').select('*', { count: 'exact', head: true }).eq('convite_codigo_usado', perfil.convite_codigo);
+          if (convitesCountEl) convitesCountEl.textContent = String(count || 0);
+        }
+      } catch (err) {
+        console.warn('Falha ao buscar contagem de convites', err);
+      }
+    })();
+  }
 }
 
-/* ---------- PUBLICAR ---------- */
-async function tabPublicar(c){
-  if(perfil.role==='cliente'){ c.innerHTML='<div class="alert alert-warning">Apenas vendedores podem publicar.</div>'; return; }
-  if(!perfil.subscricao_ativa){ c.innerHTML='<div class="alert alert-warning">Precisa de subscrição ativa. Vá a "Subscrição".</div>'; return; }
+async function tabPublicar(c) {
+  if (perfil.role === 'cliente') {
+    c.innerHTML = '<div class="alert alert-warning">Apenas vendedores podem publicar serviços.</div>';
+    return;
+  }
+
+  if (!perfil.subscricao_ativa) {
+    c.innerHTML = '<div class="alert alert-warning">Precisa de subscrição ativa. Vá a "Subscrição" para continuar.</div>';
+    return;
+  }
 
   const { data: cats } = await supabase.from('categorias').select('*');
   c.innerHTML = `
@@ -62,13 +196,13 @@ async function tabPublicar(c){
           <input class="form-control mb-2" name="preco" type="number" step="0.01" placeholder="Preço (mzn)">
           <select class="form-select mb-2" name="categoria_id" required>
             <option value="">Categoria...</option>
-            ${cats.map(x=>`<option value="${x.id}">${x.nome}</option>`).join('')}
+            ${(cats || []).map(x => `<option value="${x.id}">${x.nome}</option>`).join('')}
           </select>
           <label class="form-label">Fotos (máx 5)</label>
           <input type="file" class="form-control mb-2" id="fotos" accept="image/*" multiple>
           <div id="previewContainer" class="mb-2 d-flex gap-2 flex-wrap"></div>
-          <div class="progress mb-2" style="height:8px;display:none" id="uploadProgress">
-            <div class="progress-bar" role="progressbar" style="width:0%"></div>
+          <div class="progress mb-2" style="height: 8px; display: none" id="uploadProgress">
+            <div class="progress-bar" role="progressbar" style="width: 0%"></div>
           </div>
           <label class="form-label">Localização</label>
           <input class="form-control mb-1" id="endereco" placeholder="Ex: Maputo,Marracuene">
@@ -77,7 +211,7 @@ async function tabPublicar(c){
           </button>
           <input type="hidden" id="lat"><input type="hidden" id="lng">
           <div id="mapaPreview" class="mb-2 small text-muted"></div>
-          <button class="btn btn-primary w-100">Publicar</button>
+          <button type="submit" id="btnPublicar" class="btn btn-primary w-100">Publicar</button>
         </form>
         <div id="msgPub" class="mt-2"></div>
       </div>
@@ -87,36 +221,49 @@ async function tabPublicar(c){
     navigator.geolocation.getCurrentPosition(pos => {
       document.getElementById('lat').value = pos.coords.latitude;
       document.getElementById('lng').value = pos.coords.longitude;
-      document.getElementById('mapaPreview').innerHTML =
-        `📍 <a target="_blank" href="https://www.google.com/maps?q=${pos.coords.latitude},${pos.coords.longitude}">Ver no mapa</a>`;
+      document.getElementById('mapaPreview').innerHTML = `📍 <a target="_blank" href="https://www.google.com/maps?q=${pos.coords.latitude},${pos.coords.longitude}">Ver no mapa</a>`;
     });
   };
 
+  let filesSelected = [];
   const fotosInput = document.getElementById('fotos');
   const previewContainer = document.getElementById('previewContainer');
-  let filesSelected = [];
-  function renderPreviews(){
+
+  function renderPreviews() {
     previewContainer.innerHTML = '';
     filesSelected.forEach((file, idx) => {
       const reader = new FileReader();
-      const box = document.createElement('div'); box.className='border rounded p-1 d-inline-block';
+      const box = document.createElement('div');
+      box.className = 'border rounded p-1 d-inline-block';
       reader.onload = ev => {
         box.innerHTML = `
-          <img src="${ev.target.result}" style="width:100%;height:100%;object-fit:cover;border-radius:6px">
-          <div class="preview-actions">
-            <button class="btn btn-sm btn-light btn-move" data-dir="-1">◀</button>
-            <button class="btn btn-sm btn-light btn-move" data-dir="1">▶</button>
-            <button class="btn btn-sm btn-danger btn-remove">✕</button>
+          <img src="${ev.target.result}" style="width: 100%; height: 100%; object-fit: cover; border-radius: 6px;">
+          <div class="d-flex gap-1 justify-content-center mt-1">
+            <button class="btn btn-sm btn-light btn-move" data-dir="-1" type="button">◀</button>
+            <button class="btn btn-sm btn-light btn-move" data-dir="1" type="button">▶</button>
+            <button class="btn btn-sm btn-danger btn-remove" type="button">✕</button>
           </div>
-          <div class="preview-badge">Pronto</div>
+          <div class="mt-1 text-center small preview-badge" data-i="${idx}">Pronto</div>
         `;
-        // attach action handlers for this box (capture idx)
+
         const removeBtn = box.querySelector('.btn-remove');
         const moveBtns = box.querySelectorAll('.btn-move');
-        removeBtn.onclick = () => { filesSelected.splice(idx,1); renderPreviews(); fotosInput.value=''; };
-        moveBtns.forEach(mb => mb.onclick = () => {
-          const dir = +mb.dataset.dir; const j = idx + dir; if(j<0||j>=filesSelected.length) return;
-          const tmp = filesSelected[idx]; filesSelected[idx] = filesSelected[j]; filesSelected[j] = tmp; renderPreviews(); fotosInput.value='';
+        removeBtn.onclick = () => {
+          filesSelected.splice(idx, 1);
+          renderPreviews();
+          fotosInput.value = '';
+        };
+        moveBtns.forEach(mb => {
+          mb.onclick = () => {
+            const dir = Number(mb.dataset.dir);
+            const j = idx + dir;
+            if (j < 0 || j >= filesSelected.length) return;
+            const tmp = filesSelected[idx];
+            filesSelected[idx] = filesSelected[j];
+            filesSelected[j] = tmp;
+            renderPreviews();
+            fotosInput.value = '';
+          };
         });
       };
       reader.readAsDataURL(file);
@@ -126,139 +273,311 @@ async function tabPublicar(c){
 
   fotosInput.onchange = () => {
     const files = Array.from(fotosInput.files);
-    if(files.length > 5){ alert('Máximo 5 fotos'); fotosInput.value=''; return; }
+    if (files.length > 5) {
+      alert('Máximo 5 fotos');
+      fotosInput.value = '';
+      return;
+    }
     filesSelected = files;
     renderPreviews();
   };
 
   document.getElementById('formServico').onsubmit = async e => {
     e.preventDefault();
-    const f = new FormData(e.target);
-    const files = document.getElementById('fotos').files;
-    if(files.length > 5){ alert('Máximo 5 fotos'); return; }
+    const submitBtn = document.getElementById('btnPublicar');
+    const form = new FormData(e.target);
+    const files = Array.from(document.getElementById('fotos').files || []);
+
+    if (files.length > 5) {
+      alert('Máximo 5 fotos');
+      return;
+    }
+
+    submitBtn.disabled = true;
+    submitBtn.innerHTML = '<span class="loading-spinner me-2"></span>Publicando...';
+    announceText('Publicando serviço');
 
     const urls = [];
-    const uploadErrors = [];
     const progressEl = document.getElementById('uploadProgress');
     const progressBar = progressEl.querySelector('.progress-bar');
-    if(filesSelected.length) { progressEl.style.display='block'; progressBar.style.width='0%'; }
-    let uploadedCount = 0;
+    if (filesSelected.length) {
+      progressEl.style.display = 'block';
+      progressBar.style.width = '0%';
+    }
 
-    for(const file of filesSelected){
-      // sanitiza nome de ficheiro para evitar caracteres problemáticos
+    for (let i = 0; i < filesSelected.length; i++) {
+      const file = filesSelected[i];
       const safeName = file.name.replace(/[^a-zA-Z0-9.\-_]/g, '_');
       const path = `${user.id}/${Date.now()}_${safeName}`;
-      const { data: upData, error: upError } = await supabase.storage.from('servicos').upload(path, file);
-      console.log('Upload result for', path, upData, upError);
-      if(!upError && upData){
-        const { data } = supabase.storage.from('servicos').getPublicUrl(path);
-        if(data?.publicUrl) urls.push(data.publicUrl);
-        else uploadErrors.push({ path, message: 'Sem publicUrl retornada' });
-      } else {
-        uploadErrors.push({ path, message: upError?.message || String(upError) });
+      const { data, error } = await supabase.storage.from('servicos').upload(path, file);
+      if (!error && data) {
+        const { data: urlData } = supabase.storage.from('servicos').getPublicUrl(path);
+        if (urlData?.publicUrl) urls.push(urlData.publicUrl);
       }
-      // atualiza progresso baseado em arquivos completos
-      if(filesSelected.length){ uploadedCount++; const pct = Math.round((uploadedCount/filesSelected.length)*100); progressBar.style.width = pct + '%';
-        // update badge for this index if present
-        const badge = previewContainer.querySelector(`.preview-badge[data-i="${uploadedCount-1}"]`);
-        if(badge) badge.textContent = upError ? 'Erro' : 'OK';
-      }
+      const pct = Math.round(((i + 1) / filesSelected.length) * 100);
+      progressBar.style.width = pct + '%';
+      const badge = previewContainer.querySelector(`.preview-badge[data-i="${i}"]`);
+      if (badge) badge.textContent = error ? 'Erro' : 'OK';
     }
-    console.log('URLs das fotos antes de inserir serviço:', urls);
-    // lista ficheiros no bucket para diagnóstico
-    try{
-      const { data: listData, error: listError } = await supabase.storage.from('servicos').list(user.id);
-      console.log('Lista de ficheiros no bucket (pasta do user):', listData, listError);
-    }catch(err){ console.warn('Erro ao listar ficheiros do bucket:', err); }
 
-    const { data: insertData, error: insertError } = await supabase.from('servicos').insert({
+    const { error: insertError } = await supabase.from('servicos').insert({
       vendedor_id: user.id,
-      titulo: f.get('titulo'),
-      descricao: f.get('descricao'),
-      preco: f.get('preco') ? parseFloat(f.get('preco')) : null,
-      categoria_id: parseInt(f.get('categoria_id')),
+      titulo: form.get('titulo'),
+      descricao: form.get('descricao'),
+      preco: form.get('preco') ? Number(form.get('preco')) : null,
+      categoria_id: Number(form.get('categoria_id')),
       fotos: urls,
       endereco: document.getElementById('endereco').value,
-      latitude: parseFloat(document.getElementById('lat').value) || null,
-      longitude: parseFloat(document.getElementById('lng').value) || null
+      latitude: Number(document.getElementById('lat').value) || null,
+      longitude: Number(document.getElementById('lng').value) || null,
+      ativo: true
     });
-    console.log('Resultado insert servicos:', insertData, insertError);
-    if(uploadErrors.length) console.warn('Erros de upload ocorridos:', uploadErrors);
-    document.getElementById('msgPub').innerHTML = insertError
-      ? `<div class=\"alert alert-danger\">${insertError.message}</div>`
-      : `<div class=\"alert alert-success\">Publicado com sucesso! ${uploadErrors.length?'<br><small class=\"text-warning\">Algumas fotos não foram carregadas.</small>':''}</div>`;
-    if(!insertError){
-      // redireciona automaticamente para o feed para ver o serviço publicado
-      setTimeout(() => { location.href = 'index.html'; }, 1100);
+
+    const msgEl = document.getElementById('msgPub');
+    if (insertError) {
+      submitBtn.disabled = false;
+      submitBtn.innerHTML = 'Publicar';
+      msgEl.innerHTML = `<div class="alert alert-danger">${insertError.message}</div>`;
+      showToast('Não foi possível publicar.', 'danger');
+      announceText('Não foi possível publicar');
+      return;
     }
+
+    msgEl.innerHTML = '<div class="alert alert-success">Publicado com sucesso!</div>';
+    showToast('Publicado com sucesso!');
+    announceText('Publicado com sucesso');
+    setTimeout(() => {
+      location.href = 'index.html';
+    }, 1200);
   };
 }
 
-/* ---------- MEUS SERVIÇOS ---------- */
-async function tabMeus(c){
-  const { data } = await supabase.from('servicos').select('*').eq('vendedor_id', user.id).order('criado_em',{ascending:false});
-  c.innerHTML = `<h5>Meus Serviços</h5>${data?.length? data.map(s=>`
-    <div class="card mb-2"><div class="card-body d-flex justify-content-between">
-      <div><strong>${s.titulo}</strong><br><small class="text-muted">${s.descricao.slice(0,80)}</small></div>
-      <button class="btn btn-sm btn-outline-danger btnDel" data-id="${s.id}"><i class="bi bi-trash"></i></button>
-    </div></div>
-  `).join('') : '<p class="text-muted">Nada publicado.</p>'}`;
+async function tabMeus(c) {
+  const { data } = await supabase.from('servicos').select('*').eq('vendedor_id', user.id).order('criado_em', { ascending: false });
+  c.innerHTML = `<h5>Meus Serviços</h5>${(data || []).length ? (data || []).map(s => `
+    <div class="card mb-2">
+      <div class="card-body d-flex justify-content-between align-items-center">
+        <div>
+          <strong>${s.titulo}</strong><br>
+          <small class="text-muted">${(s.descricao || '').slice(0, 80)}</small>
+          <div class="mt-2"><span class="badge ${s.ativo ? 'bg-success' : 'bg-secondary'}">${s.ativo ? 'Ativo' : 'Oculto'}</span></div>
+        </div>
+        <div class="d-flex gap-2">
+          <a href="servico.html?servico=${s.id}" class="btn btn-sm btn-outline-primary">Abrir</a>
+          <button class="btn btn-sm btn-outline-danger btnDel" data-id="${s.id}">Eliminar</button>
+        </div>
+      </div>
+    </div>`).join('') : '<p class="text-muted">Nada publicado.</p>'}`;
+
   document.querySelectorAll('.btnDel').forEach(b => b.onclick = async () => {
-    const id = b.dataset.id;
-    console.log('Solicita eliminar serviço id=', id);
-    if(!confirm('Eliminar?')) return;
-    await supabase.from('servicos').delete().eq('id', Number(id));
+    if (!confirm('Eliminar este serviço?')) return;
+    const id = normalizeId(b.dataset.id);
+    if (id === null) {
+      alert('Não foi possível eliminar: ID inválido.');
+      return;
+    }
+    await supabase.from('servicos').delete().eq('id', id);
     tabMeus(c);
   });
 }
 
-/* ---------- SOLICITAÇÕES ---------- */
-async function tabSolicitacoes(c){
+async function tabSolicitacoes(c) {
+  if (perfil.role === 'vendedor') {
+    const { data } = await supabase
+      .from('solicitacoes')
+      .select('*, servicos(titulo), profiles:cliente_id(nome,numero)')
+      .eq('vendedor_id', user.id)
+      .order('criado_em', { ascending: false });
+
+    const pedidos = (data || []).map(s => {
+      const status = normalizeStatusLabel(s.status);
+      const mostrarAceitar = status === 'pendente';
+      const mostrarRecusar = status === 'pendente';
+      const mostrarConcluir = status === 'aceite';
+
+      return `
+        <div class="border rounded p-3 mb-3 position-relative">
+          <div class="d-flex justify-content-between align-items-center mb-2">
+            <strong>${s.servicos?.titulo || 'Serviço'}</strong>
+            ${statusBadge(s.status)}
+          </div>
+          <div class="small text-muted mb-2">Cliente: ${s.profiles?.nome || '—'} • ${s.profiles?.numero || '—'}</div>
+          <div class="small text-muted mb-3">${formatDate(s.criado_em)}</div>
+          <div class="d-flex gap-2 flex-wrap">
+            ${mostrarAceitar ? `<button class="btn btn-sm btn-success btnAccept" data-id="${s.id}">Aceitar</button>` : ''}
+            ${mostrarConcluir ? `<button class="btn btn-sm btn-primary btnComplete" data-id="${s.id}">Marcar como concluído</button>` : ''}
+            ${mostrarRecusar ? `<button class="btn btn-sm btn-outline-danger btnReject" data-id="${s.id}">Recusar</button>` : ''}
+          </div>
+        </div>
+      `;
+    }).join('');
+
+    c.innerHTML = `<h5>Solicitações Recebidas</h5>${(data || []).length ? pedidos : '<p class="text-muted">Sem solicitações.</p>'}`;
+
+    document.querySelectorAll('.btnAccept').forEach(b => b.onclick = async () => {
+      const id = normalizeId(b.dataset.id);
+      if (id === null) {
+        alert('Não foi possível aceitar: ID inválido.');
+        return;
+      }
+      const { error } = await supabase.from('solicitacoes').update({ status: 'aceita' }).eq('id', id);
+      if (error) {
+        alert('Não foi possível aceitar: ' + (error.message || 'status inválido'));
+        return;
+      }
+      showToast('Solicitação aceita.');
+      tabSolicitacoes(c);
+    });
+
+    document.querySelectorAll('.btnComplete').forEach(b => b.onclick = async () => {
+      const id = normalizeId(b.dataset.id);
+      if (id === null) {
+        alert('Não foi possível concluir: ID inválido.');
+        return;
+      }
+      const { error } = await supabase.from('solicitacoes').update({ status: 'concluida', concluida_em: new Date().toISOString() }).eq('id', id);
+      if (error) {
+        alert('Não foi possível concluir: ' + (error.message || 'status inválido'));
+        return;
+      }
+      showToast('Serviço concluído.');
+      announceText('Serviço concluído');
+      tabSolicitacoes(c);
+    });
+
+    document.querySelectorAll('.btnReject').forEach(b => b.onclick = async () => {
+      const id = normalizeId(b.dataset.id);
+      if (id === null) {
+        alert('Não foi possível recusar: ID inválido.');
+        return;
+      }
+      const { error } = await supabase.from('solicitacoes').update({ status: 'recusada' }).eq('id', id);
+      if (error) {
+        alert('Não foi possível recusar: ' + (error.message || 'status inválido'));
+        return;
+      }
+      showToast('Solicitação recusada.');
+      tabSolicitacoes(c);
+    });
+    return;
+  }
+
   const { data } = await supabase
     .from('solicitacoes')
-    .select('*, servicos(titulo), profiles:cliente_id(nome)')
-    .order('criado_em',{ascending:false});
-  c.innerHTML = `<h5>Histórico de Solicitações</h5>${data?.length? data.map(s=>`
-    <div class="border rounded p-2 mb-2">
-      <strong>${s.servicos?.titulo}</strong> - ${s.profiles?.nome}
-      <span class="badge bg-secondary">${s.status}</span>
-      <br><small class="text-muted">${new Date(s.criado_em).toLocaleString()}</small>
-    </div>`).join('') : '<p class="text-muted">Sem solicitações.</p>'}`;
+    .select('*, servicos(titulo, vendedor_id), profiles:vendedor_id(nome,numero)')
+    .eq('cliente_id', user.id)
+    .order('criado_em', { ascending: false });
+
+  const rows = await Promise.all((data || []).map(async solicitacao => {
+    const { data: reviewData } = await supabase.from('avaliacoes').select('id').eq('cliente_id', user.id).eq('servico_id', solicitacao.servico_id).maybeSingle();
+    const jaAvaliou = !!reviewData;
+
+    const avaliacaoHtml = jaAvaliou
+      ? '<div class="small text-success">Você já avaliou este serviço.</div>'
+      : (solicitacao.status === 'concluida' ? `
+        <div class="mt-3">
+          <div class="mb-2">
+            <label class="form-label">Avaliar serviço</label>
+            <select class="form-select form-select-sm estrelas-${solicitacao.id}">
+              <option value="5">⭐⭐⭐⭐⭐</option>
+              <option value="4">⭐⭐⭐⭐</option>
+              <option value="3">⭐⭐⭐</option>
+              <option value="2">⭐⭐</option>
+              <option value="1">⭐</option>
+            </select>
+          </div>
+          <textarea class="form-control form-control-sm mb-2 comentario-${solicitacao.id}" rows="2" placeholder="Comentário..."></textarea>
+          <button class="btn btn-sm btn-warning btnAvaliar" data-id="${solicitacao.id}" data-vendedor="${solicitacao.servicos?.vendedor_id || ''}" data-servico="${solicitacao.servico_id}">Avaliar</button>
+        </div>` : '');
+
+    return `
+      <div class="border rounded p-3 mb-3">
+        <div class="d-flex justify-content-between align-items-center mb-2">
+          <strong>${solicitacao.servicos?.titulo || 'Serviço'}</strong>
+          ${statusBadge(solicitacao.status)}
+        </div>
+        <div class="small text-muted mb-2">Vendedor: ${solicitacao.profiles?.nome || '—'}</div>
+        <div class="small text-muted mb-3">${formatDate(solicitacao.criado_em)}</div>
+        ${solicitacao.status === 'aceita' ? `<button class="btn btn-sm btn-primary btnConcluir" data-id="${solicitacao.id}">Marcar como concluído</button>` : ''}
+        ${avaliacaoHtml}
+      </div>
+    `;
+  }));
+
+  c.innerHTML = `<h5>Minhas Solicitações</h5>${rows.length ? rows.join('') : '<p class="text-muted">Você ainda não fez solicitações.</p>'}`;
+
+  document.querySelectorAll('.btnConcluir').forEach(b => b.onclick = async () => {
+    await supabase.from('solicitacoes').update({ status: 'concluida', concluida_em: new Date().toISOString() }).eq('id', b.dataset.id);
+    showToast('Solicitação concluída.');
+    tabSolicitacoes(c);
+  });
+
+  document.querySelectorAll('.btnAvaliar').forEach(b => {
+    b.onclick = async () => {
+      const estrelas = Number(document.querySelector(`.estrelas-${b.dataset.id}`)?.value || 5);
+      const comentario = document.querySelector(`.comentario-${b.dataset.id}`)?.value || '';
+      const { data: existing } = await supabase.from('avaliacoes').select('id').eq('cliente_id', user.id).eq('servico_id', Number(b.dataset.servico)).maybeSingle();
+      if (existing) {
+        alert('Você só pode avaliar um serviço uma vez.');
+        return;
+      }
+
+      const { error } = await supabase.from('avaliacoes').insert({
+        vendedor_id: b.dataset.vendedor,
+        cliente_id: user.id,
+        servico_id: Number(b.dataset.servico),
+        estrelas,
+        comentario
+      });
+
+      if (error) {
+        alert('Não foi possível enviar a avaliação: ' + error.message);
+        return;
+      }
+
+      showToast('Avaliação enviada!');
+      announceText('Avaliação enviada');
+      tabSolicitacoes(c);
+    };
+  });
 }
 
-/* ---------- SUBSCRIÇÃO ---------- */
-async function tabSubscricao(c){
-  if(perfil.role!=='vendedor'){ c.innerHTML='<div class="alert alert-warning">Só para vendedores.</div>'; return; }
+async function tabSubscricao(c) {
+  if (perfil.role !== 'vendedor') {
+    c.innerHTML = '<div class="alert alert-warning">Só vendedores podem gerir subscrição.</div>';
+    return;
+  }
+
   c.innerHTML = `
     <div class="card shadow-sm">
       <div class="card-body">
         <h5><i class="bi bi-star-fill text-warning"></i> Subscrição Vendedor</h5>
         <p>Preço: <strong>${PRECO_SUBSCRICAO}</strong></p>
         <p>Estado: ${perfil.subscricao_ativa ? '<span class="badge bg-success">Ativa</span>' : '<span class="badge bg-secondary">Inativa</span>'}</p>
-        <button class="btn btn-success" id="btnSub">
-          <i class="bi bi-whatsapp"></i> Fazer Subscrição
-        </button>
+        <p><strong>Expira em:</strong> ${perfil.subscricao_expira_em ? formatDate(perfil.subscricao_expira_em) : 'Sem prazo definido'}</p>
+        <button class="btn btn-success" id="btnSub"><i class="bi bi-whatsapp"></i> Fazer Subscrição</button>
       </div>
     </div>`;
+
   document.getElementById('btnSub').onclick = async () => {
-    await supabase.from('pedidos_subscricao').insert({ vendedor_id: user.id });
+    await supabase.from('pedidos_subscricao').insert({ vendedor_id: user.id, status: 'pendente' });
     const msg = encodeURIComponent(`Quero fazer subscrição (vendedor: ${perfil.nome} - ${perfil.email})`);
     window.open(`https://wa.me/${WHATSAPP_ADMIN}?text=${msg}`, '_blank');
-    alert('Pedido enviado! Aguarde aprovação do admin.');
+    showToast('Pedido enviado! Aguarde aprovação do admin.');
   };
 }
 
-/* ---------- ESTATÍSTICAS ---------- */
-async function tabEstatisticas(c){
-  const { count: totalServ } = await supabase.from('servicos').select('*',{count:'exact',head:true}).eq('vendedor_id', user.id);
-  const { count: totalSol } = await supabase.from('solicitacoes').select('*',{count:'exact',head:true}).eq('vendedor_id', user.id);
+async function tabEstatisticas(c) {
+  const { count: totalServ } = await supabase.from('servicos').select('*', { count: 'exact', head: true }).eq('vendedor_id', user.id);
+  const { count: totalSol } = await supabase.from('solicitacoes').select('*', { count: 'exact', head: true }).eq('vendedor_id', user.id);
   const { data: avals } = await supabase.from('avaliacoes').select('estrelas').eq('vendedor_id', user.id);
-  const media = avals?.length ? (avals.reduce((a,b)=>a+b.estrelas,0)/avals.length).toFixed(1) : '—';
+  const media = avals?.length ? (avals.reduce((a, b) => a + b.estrelas, 0) / avals.length).toFixed(1) : '—';
+
   c.innerHTML = `
     <h5>Estatísticas</h5>
     <div class="row g-3">
-      <div class="col-md-4"><div class="card text-center p-3"><h2>${totalServ||0}</h2>Serviços</div></div>
-      <div class="col-md-4"><div class="card text-center p-3"><h2>${totalSol||0}</h2>Solicitações</div></div>
-      <div class="col-md-4"><div class="card text-center p-3"><h2>${media}★</h2>Avaliação</h2></div></div>
+      <div class="col-md-4"><div class="card text-center p-3"><h2>${totalServ || 0}</h2><small>Serviços</small></div></div>
+      <div class="col-md-4"><div class="card text-center p-3"><h2>${totalSol || 0}</h2><small>Solicitações</small></div></div>
+      <div class="col-md-4"><div class="card text-center p-3"><h2>${media}★</h2><small>Avaliação</small></div></div>
     </div>`;
 }

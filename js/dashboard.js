@@ -81,8 +81,12 @@ function render(tab) {
   const c = document.getElementById('conteudo');
   if (tab === 'perfil') return tabPerfil(c);
   if (tab === 'publicar') return tabPublicar(c);
+  if (tab === 'publicarProduto') return tabPublicarProduto(c);
   if (tab === 'meus') return tabMeus(c);
+  if (tab === 'meusProdutos') return tabMeusProdutos(c);
+  if (tab === 'lojas') return tabLojas(c);
   if (tab === 'solicitacoes') return tabSolicitacoes(c);
+  if (tab === 'compras') return tabCompras(c);
   if (tab === 'subscricao') return tabSubscricao(c);
   if (tab === 'estatisticas') return tabEstatisticas(c);
 }
@@ -100,10 +104,9 @@ document.getElementById('btnSair').onclick = async () => {
   location.href = 'login.html';
 };
 
-render('perfil');
-
 function tabPerfil(c) {
   const expiracao = perfil.subscricao_expira_em ? formatDate(perfil.subscricao_expira_em) : 'Sem prazo';
+  const lojaExp = perfil.loja_subscricao_expira_em ? formatDate(perfil.loja_subscricao_expira_em) : 'Sem prazo';
   c.innerHTML = `
     <div class="card shadow-sm border-0">
       <div class="card-body">
@@ -116,16 +119,18 @@ function tabPerfil(c) {
             <p><strong>Tipo:</strong> <span class="badge bg-info text-dark">${perfil.role}</span></p>
           </div>
           <div class="col-md-6">
-                    <p><strong>Subscrição:</strong> ${perfil.subscricao_ativa ? '<span class="badge bg-success">Ativa</span>' : '<span class="badge bg-secondary">Inativa</span>'}</p>
-                    <p><strong>Expira em:</strong> ${expiracao}</p>
-                    <p><strong>Código de convite:</strong> <code id="conviteCodigo">${perfil.convite_codigo || '—'}</code></p>
-                    ${perfil.role === 'vendedor' ? `
-                      <div class="d-flex gap-2 align-items-center mb-2">
-                        <button class="btn btn-outline-primary btn-sm" id="btnCopiarCodigo">Copiar código</button>
-                        <button class="btn btn-outline-secondary btn-sm" id="btnCopiarLink">Copiar link</button>
-                      </div>
-                      <div class="small text-muted">Registados via seu link: <strong id="convitesCount">0</strong></div>
-                    ` : ''}
+            <p><strong>Subscrição:</strong> ${perfil.subscricao_ativa ? '<span class="badge bg-success">Ativa</span>' : '<span class="badge bg-secondary">Inativa</span>'}</p>
+            <p><strong>Expira em:</strong> ${expiracao}</p>
+            <p><strong>Loja:</strong> ${perfil.loja_subscricao_ativa ? '<span class="badge bg-success">Ativa</span>' : '<span class="badge bg-secondary">Inativa</span>'}</p>
+            <p><strong>Loja expira em:</strong> ${lojaExp}</p>
+            <p><strong>Código de convite:</strong> <code id="conviteCodigo">${perfil.convite_codigo || '—'}</code></p>
+            ${perfil.role === 'vendedor' ? `
+              <div class="d-flex gap-2 align-items-center mb-2">
+                <button class="btn btn-outline-primary btn-sm" id="btnCopiarCodigo">Copiar código</button>
+                <button class="btn btn-outline-secondary btn-sm" id="btnCopiarLink">Copiar link</button>
+              </div>
+              <div class="small text-muted">Registados via seu link: <strong id="convitesCount">0</strong></div>
+            ` : ''}
           </div>
         </div>
       </div>
@@ -145,7 +150,6 @@ function tabPerfil(c) {
     };
   }
 
-  // se for vendedor, configurar cópia do link e mostrar contagem de registos via código
   const btnCopiarLink = document.getElementById('btnCopiarLink');
   const convitesCountEl = document.getElementById('convitesCount');
   if (btnCopiarLink) {
@@ -381,6 +385,257 @@ async function tabMeus(c) {
   });
 }
 
+async function tabPublicarProduto(c) {
+  if (perfil.role === 'cliente') {
+    c.innerHTML = '<div class="alert alert-warning">Apenas vendedores podem publicar produtos.</div>';
+    return;
+  }
+
+  if (!perfil.subscricao_ativa) {
+    c.innerHTML = '<div class="alert alert-warning">Precisa de subscrição ativa para publicar produtos.</div>';
+    return;
+  }
+
+  const { data: cats } = await supabase.from('categorias').select('*');
+  const { data: lojas } = await supabase.from('lojas').select('id,nome,status').eq('vendedor_id', user.id).eq('status', 'aprovada');
+
+  c.innerHTML = `
+    <div class="card shadow-sm">
+      <div class="card-body">
+        <h5>Publicar Produto</h5>
+        <form id="formProduto">
+          <input class="form-control mb-2" name="nome" placeholder="Nome do produto" required>
+          <textarea class="form-control mb-2" name="descricao" rows="3" placeholder="Descrição do produto" required></textarea>
+          <div class="row g-2">
+            <div class="col-md-6"><input class="form-control" name="preco" type="number" step="0.01" placeholder="Preço (mzn)" required></div>
+            <div class="col-md-6">
+              <select class="form-select" name="tipo_entrega" required>
+                <option value="imediata">Entrega imediata</option>
+                <option value="encomenda">Encomenda (15+ dias)</option>
+              </select>
+            </div>
+          </div>
+          <select class="form-select my-2" name="categoria_id" required>
+            <option value="">Categoria...</option>
+            ${(cats || []).map(x => `<option value="${x.id}">${x.nome}</option>`).join('')}
+          </select>
+          <select class="form-select mb-2" name="loja_id">
+            <option value="">Sem loja específica</option>
+            ${(lojas || []).map(x => `<option value="${x.id}">${x.nome}</option>`).join('')}
+          </select>
+          <label class="form-label">Fotos</label>
+          <input type="file" class="form-control mb-2" id="fotosProduto" accept="image/*" multiple>
+          <div id="previewProduto" class="mb-2 d-flex gap-2 flex-wrap"></div>
+          <div class="progress mb-2" style="height: 8px; display: none" id="uploadProgressProduto">
+            <div class="progress-bar" role="progressbar" style="width: 0%"></div>
+          </div>
+          <button type="submit" class="btn btn-primary w-100" id="btnPublicarProduto">Publicar Produto</button>
+        </form>
+        <div id="msgProduto" class="mt-2"></div>
+      </div>
+    </div>`;
+
+  let filesSelected = [];
+  const fotosInput = document.getElementById('fotosProduto');
+  const previewContainer = document.getElementById('previewProduto');
+
+  function renderPreviews() {
+    previewContainer.innerHTML = '';
+    filesSelected.forEach((file, idx) => {
+      const reader = new FileReader();
+      const box = document.createElement('div');
+      box.className = 'border rounded p-1 d-inline-block';
+      reader.onload = ev => {
+        box.innerHTML = `
+          <img src="${ev.target.result}" style="width: 100%; height: 100%; object-fit: cover; border-radius: 6px;">
+          <button class="btn btn-sm btn-danger btn-remove w-100 mt-1" type="button">Remover</button>
+        `;
+        box.querySelector('.btn-remove').onclick = () => {
+          filesSelected.splice(idx, 1);
+          renderPreviews();
+          fotosInput.value = '';
+        };
+      };
+      reader.readAsDataURL(file);
+      previewContainer.appendChild(box);
+    });
+  }
+
+  fotosInput.onchange = () => {
+    filesSelected = Array.from(fotosInput.files || []);
+    renderPreviews();
+  };
+
+  document.getElementById('formProduto').onsubmit = async e => {
+    e.preventDefault();
+    const form = new FormData(e.target);
+    const btn = document.getElementById('btnPublicarProduto');
+    btn.disabled = true;
+    btn.innerHTML = 'Publicando...';
+
+    const urls = [];
+    const progressEl = document.getElementById('uploadProgressProduto');
+    const progressBar = progressEl.querySelector('.progress-bar');
+    if (filesSelected.length) {
+      progressEl.style.display = 'block';
+      progressBar.style.width = '0%';
+    }
+
+    for (let i = 0; i < filesSelected.length; i++) {
+      const file = filesSelected[i];
+      const path = `${user.id}/prod_${Date.now()}_${i}_${file.name.replace(/[^a-zA-Z0-9.\-_]/g, '_')}`;
+      const { data, error } = await supabase.storage.from('servicos').upload(path, file);
+      if (!error && data) {
+        const { data: urlData } = supabase.storage.from('servicos').getPublicUrl(path);
+        if (urlData?.publicUrl) urls.push(urlData.publicUrl);
+      }
+      progressBar.style.width = `${Math.round(((i + 1) / filesSelected.length) * 100)}%`;
+    }
+
+    const { error } = await supabase.from('produtos').insert({
+      vendedor_id: user.id,
+      loja_id: form.get('loja_id') ? Number(form.get('loja_id')) : null,
+      nome: form.get('nome'),
+      descricao: form.get('descricao'),
+      preco: Number(form.get('preco')),
+      categoria_id: Number(form.get('categoria_id')),
+      tipo_entrega: form.get('tipo_entrega'),
+      fotos: urls,
+      ativo: true
+    });
+
+    const msgEl = document.getElementById('msgProduto');
+    if (error) {
+      btn.disabled = false;
+      btn.innerHTML = 'Publicar Produto';
+      msgEl.innerHTML = `<div class="alert alert-danger">${error.message}</div>`;
+      return;
+    }
+
+    msgEl.innerHTML = '<div class="alert alert-success">Produto publicado com sucesso!</div>';
+    showToast('Produto publicado!');
+    setTimeout(() => tabPublicarProduto(c), 800);
+  };
+}
+
+async function tabMeusProdutos(c) {
+  const { data } = await supabase.from('produtos').select('*').eq('vendedor_id', user.id).order('criado_em', { ascending: false });
+  c.innerHTML = `<h5>Meus Produtos</h5>${(data || []).length ? (data || []).map(p => `
+    <div class="card mb-2">
+      <div class="card-body d-flex justify-content-between align-items-center">
+        <div>
+          <strong>${p.nome}</strong><br>
+          <small class="text-muted">${(p.descricao || '').slice(0, 70)}</small>
+          <div class="mt-2">
+            <span class="badge bg-success">${Number(p.preco || 0).toLocaleString('pt-AO')} mzn</span>
+            <span class="badge bg-secondary ms-1">${p.tipo_entrega || 'imediata'}</span>
+          </div>
+        </div>
+        <div class="d-flex gap-2">
+          <button class="btn btn-sm btn-outline-danger btnDelProduto" data-id="${p.id}">Eliminar</button>
+        </div>
+      </div>
+    </div>`).join('') : '<p class="text-muted">Nenhum produto publicado.</p>'}`;
+
+  document.querySelectorAll('.btnDelProduto').forEach(b => b.onclick = async () => {
+    if (!confirm('Eliminar este produto?')) return;
+    await supabase.from('produtos').delete().eq('id', Number(b.dataset.id));
+    tabMeusProdutos(c);
+  });
+}
+
+async function tabLojas(c) {
+  if (perfil.role !== 'vendedor') {
+    c.innerHTML = '<div class="alert alert-warning">Apenas vendedores podem gerir lojas.</div>';
+    return;
+  }
+
+  const { data: lojas } = await supabase.from('lojas').select('*').eq('vendedor_id', user.id).order('criado_em', { ascending: false });
+
+  c.innerHTML = `
+    <div class="card shadow-sm mb-4">
+      <div class="card-body">
+        <h5>Criar loja</h5>
+        <div class="alert alert-info small">Loja aprovada: 100mt. Só pode ter uma loja por cada subscrição ativa.</div>
+        <form id="formLoja">
+          <select class="form-select mb-2" name="tipo" required>
+            <option value="">Tipo de loja...</option>
+            <option value="restaurante">Restaurante</option>
+            <option value="salao">Salão</option>
+            <option value="loja">Loja</option>
+            <option value="servicos">Serviços</option>
+            <option value="outros">Outros</option>
+          </select>
+          <input class="form-control mb-2" name="nome" placeholder="Nome da loja" required>
+          <textarea class="form-control mb-2" name="descricao" rows="3" placeholder="Descrição da loja" required></textarea>
+          <button class="btn btn-primary" type="submit" id="btnCriarLoja">Solicitar aprovação</button>
+        </form>
+        <div id="msgLoja" class="mt-2"></div>
+      </div>
+    </div>
+    <div>
+      <h5>Minhas Lojas</h5>
+      ${(lojas || []).length ? (lojas || []).map(loja => `
+        <div class="card mb-2">
+          <div class="card-body d-flex justify-content-between align-items-center flex-wrap gap-2">
+            <div>
+              <strong>${loja.nome}</strong><br>
+              <small class="text-muted">${loja.tipo || 'Loja'} • ${loja.descricao || 'Sem descrição'}</small>
+              <div class="mt-2"><span class="badge ${loja.status === 'aprovada' ? 'bg-success' : loja.status === 'pendente' ? 'bg-warning text-dark' : 'bg-danger'}">${loja.status || 'pendente'}</span></div>
+            </div>
+            <div class="d-flex gap-2">
+              <button class="btn btn-sm btn-outline-primary btnCopyLoja" data-id="${loja.id}">Copiar link</button>
+              <a href="loja.html?loja=${loja.id}" class="btn btn-sm btn-outline-secondary">Abrir</a>
+            </div>
+          </div>
+        </div>`).join('') : '<p class="text-muted">Ainda sem lojas.</p>'}
+    </div>`;
+
+  document.getElementById('formLoja').onsubmit = async e => {
+    e.preventDefault();
+    if (!perfil.loja_subscricao_ativa) {
+      document.getElementById('msgLoja').innerHTML = '<div class="alert alert-warning">Necesita de subscrição de loja ativa para solicitar criação.</div>';
+      return;
+    }
+
+    const form = new FormData(e.target);
+    const { data: existentes } = await supabase.from('lojas').select('id').eq('vendedor_id', user.id).maybeSingle();
+    if (existentes) {
+      document.getElementById('msgLoja').innerHTML = '<div class="alert alert-warning">Você já possui uma loja registada.</div>';
+      return;
+    }
+
+    const { error } = await supabase.from('lojas').insert({
+      vendedor_id: user.id,
+      tipo: form.get('tipo'),
+      nome: form.get('nome'),
+      descricao: form.get('descricao'),
+      status: 'pendente'
+    });
+
+    if (error) {
+      document.getElementById('msgLoja').innerHTML = `<div class="alert alert-danger">${error.message}</div>`;
+      return;
+    }
+
+    document.getElementById('msgLoja').innerHTML = '<div class="alert alert-success">Loja enviada para aprovação do admin.</div>';
+    showToast('Loja enviada para aprovação');
+    tabLojas(c);
+  };
+
+  document.querySelectorAll('.btnCopyLoja').forEach(btn => {
+    btn.onclick = async () => {
+      const link = `${location.origin}${location.pathname.replace(/\/[^/]*$/, '/')}loja.html?loja=${btn.dataset.id}`;
+      try {
+        await navigator.clipboard.writeText(link);
+        showToast('Link da loja copiado!');
+      } catch (err) {
+        showToast('Não foi possível copiar.', 'danger');
+      }
+    };
+  });
+}
+
 async function tabSolicitacoes(c) {
   if (perfil.role === 'vendedor') {
     const { data } = await supabase
@@ -416,46 +671,24 @@ async function tabSolicitacoes(c) {
 
     document.querySelectorAll('.btnAccept').forEach(b => b.onclick = async () => {
       const id = normalizeId(b.dataset.id);
-      if (id === null) {
-        alert('Não foi possível aceitar: ID inválido.');
-        return;
-      }
-      const { error } = await supabase.from('solicitacoes').update({ status: 'aceita' }).eq('id', id);
-      if (error) {
-        alert('Não foi possível aceitar: ' + (error.message || 'status inválido'));
-        return;
-      }
+      if (id === null) return;
+      await supabase.from('solicitacoes').update({ status: 'aceita' }).eq('id', id);
       showToast('Solicitação aceita.');
       tabSolicitacoes(c);
     });
 
     document.querySelectorAll('.btnComplete').forEach(b => b.onclick = async () => {
       const id = normalizeId(b.dataset.id);
-      if (id === null) {
-        alert('Não foi possível concluir: ID inválido.');
-        return;
-      }
-      const { error } = await supabase.from('solicitacoes').update({ status: 'concluida', concluida_em: new Date().toISOString() }).eq('id', id);
-      if (error) {
-        alert('Não foi possível concluir: ' + (error.message || 'status inválido'));
-        return;
-      }
+      if (id === null) return;
+      await supabase.from('solicitacoes').update({ status: 'concluida', concluida_em: new Date().toISOString() }).eq('id', id);
       showToast('Serviço concluído.');
-      announceText('Serviço concluído');
       tabSolicitacoes(c);
     });
 
     document.querySelectorAll('.btnReject').forEach(b => b.onclick = async () => {
       const id = normalizeId(b.dataset.id);
-      if (id === null) {
-        alert('Não foi possível recusar: ID inválido.');
-        return;
-      }
-      const { error } = await supabase.from('solicitacoes').update({ status: 'recusada' }).eq('id', id);
-      if (error) {
-        alert('Não foi possível recusar: ' + (error.message || 'status inválido'));
-        return;
-      }
+      if (id === null) return;
+      await supabase.from('solicitacoes').update({ status: 'recusada' }).eq('id', id);
       showToast('Solicitação recusada.');
       tabSolicitacoes(c);
     });
@@ -542,6 +775,27 @@ async function tabSolicitacoes(c) {
   });
 }
 
+async function tabCompras(c) {
+  const { data } = perfil.role === 'vendedor'
+    ? await supabase.from('compras').select('*, itens_compra(*), profiles:cliente_id(nome,email)').eq('vendedor_id', user.id).order('criado_em', { ascending: false })
+    : await supabase.from('compras').select('*, itens_compra(*), profiles:vendedor_id(nome,email)').eq('cliente_id', user.id).order('criado_em', { ascending: false });
+
+  c.innerHTML = `<h5>Histórico de Compras</h5>${(data || []).length ? (data || []).map(compra => `
+    <div class="card mb-3">
+      <div class="card-body">
+        <div class="d-flex justify-content-between align-items-center mb-2">
+          <strong>${perfil.role === 'vendedor' ? 'Compra para cliente' : 'Compra'}</strong>
+          <span class="badge ${compra.status === 'aprovado' ? 'bg-success' : compra.status === 'pendente' ? 'bg-warning text-dark' : 'bg-secondary'}">${compra.status || 'pendente'}</span>
+        </div>
+        <div class="small text-muted mb-2">${perfil.role === 'vendedor' ? (compra.profiles?.nome || 'Cliente') : (compra.profiles?.nome || 'Vendedor')}</div>
+        <div class="small text-muted mb-2">${formatDate(compra.criado_em)}</div>
+        ${(compra.itens_compra || []).map(item => `<div class="d-flex justify-content-between small"><span>${item.nome}</span><span>${Number(item.preco || 0).toLocaleString('pt-AO')} mzn x ${item.quantidade || 1}</span></div>`).join('') || '<div class="small text-muted">Sem itens.</div>'}
+        <div class="mt-2 text-end fw-bold">Total: ${Number(compra.valor_total || 0).toLocaleString('pt-AO')} mzn</div>
+      </div>
+    </div>
+  `).join('') : '<p class="text-muted">Nenhuma compra registada.</p>'}`;
+}
+
 async function tabSubscricao(c) {
   if (perfil.role !== 'vendedor') {
     c.innerHTML = '<div class="alert alert-warning">Só vendedores podem gerir subscrição.</div>';
@@ -553,22 +807,38 @@ async function tabSubscricao(c) {
       <div class="card-body">
         <h5><i class="bi bi-star-fill text-warning"></i> Subscrição Vendedor</h5>
         <p>Preço: <strong>${PRECO_SUBSCRICAO}</strong></p>
+        <p>Loja: <strong>100mt</strong></p>
         <p>Estado: ${perfil.subscricao_ativa ? '<span class="badge bg-success">Ativa</span>' : '<span class="badge bg-secondary">Inativa</span>'}</p>
         <p><strong>Expira em:</strong> ${perfil.subscricao_expira_em ? formatDate(perfil.subscricao_expira_em) : 'Sem prazo definido'}</p>
-        <button class="btn btn-success" id="btnSub"><i class="bi bi-whatsapp"></i> Fazer Subscrição</button>
+        <div class="d-flex gap-2 flex-wrap">
+          <button class="btn btn-success" id="btnSub"><i class="bi bi-whatsapp"></i> Fazer Subscrição</button>
+          <button class="btn btn-warning" id="btnSubLoja"><i class="bi bi-shop"></i> Solicitar Loja</button>
+        </div>
       </div>
     </div>`;
 
   document.getElementById('btnSub').onclick = async () => {
-    await supabase.from('pedidos_subscricao').insert({ vendedor_id: user.id, status: 'pendente' });
-    const msg = encodeURIComponent(`Quero fazer subscrição (vendedor: ${perfil.nome} - ${perfil.email})`);
-    window.open(`https://wa.me/${WHATSAPP_ADMIN}?text=${msg}`, '_blank');
-    showToast('Pedido enviado! Aguarde aprovação do admin.');
+    const { error } = await supabase.from('pedidos_subscricao').insert({ vendedor_id: user.id, status: 'pendente' });
+    if (!error) {
+      const msg = encodeURIComponent(`Quero fazer subscrição (vendedor: ${perfil.nome} - ${perfil.email})`);
+      window.open(`https://wa.me/${WHATSAPP_ADMIN}?text=${msg}`, '_blank');
+      showToast('Pedido enviado! Aguarde aprovação do admin.');
+    }
+  };
+
+  document.getElementById('btnSubLoja').onclick = async () => {
+    const { error } = await supabase.from('pedidos_loja').insert({ vendedor_id: user.id, status: 'pendente', valor: 100 }).select().maybeSingle();
+    if (!error) {
+      const msg = encodeURIComponent(`Quero ativar a loja (vendedor: ${perfil.nome} - ${perfil.email}) - valor 100mt`);
+      window.open(`https://wa.me/${WHATSAPP_ADMIN}?text=${msg}`, '_blank');
+      showToast('Pedido de loja enviado ao admin.');
+    }
   };
 }
 
 async function tabEstatisticas(c) {
   const { count: totalServ } = await supabase.from('servicos').select('*', { count: 'exact', head: true }).eq('vendedor_id', user.id);
+  const { count: totalProd } = await supabase.from('produtos').select('*', { count: 'exact', head: true }).eq('vendedor_id', user.id);
   const { count: totalSol } = await supabase.from('solicitacoes').select('*', { count: 'exact', head: true }).eq('vendedor_id', user.id);
   const { data: avals } = await supabase.from('avaliacoes').select('estrelas').eq('vendedor_id', user.id);
   const media = avals?.length ? (avals.reduce((a, b) => a + b.estrelas, 0) / avals.length).toFixed(1) : '—';
@@ -576,8 +846,11 @@ async function tabEstatisticas(c) {
   c.innerHTML = `
     <h5>Estatísticas</h5>
     <div class="row g-3">
-      <div class="col-md-4"><div class="card text-center p-3"><h2>${totalServ || 0}</h2><small>Serviços</small></div></div>
-      <div class="col-md-4"><div class="card text-center p-3"><h2>${totalSol || 0}</h2><small>Solicitações</small></div></div>
-      <div class="col-md-4"><div class="card text-center p-3"><h2>${media}★</h2><small>Avaliação</small></div></div>
+      <div class="col-md-3"><div class="card text-center p-3"><h2>${totalServ || 0}</h2><small>Serviços</small></div></div>
+      <div class="col-md-3"><div class="card text-center p-3"><h2>${totalProd || 0}</h2><small>Produtos</small></div></div>
+      <div class="col-md-3"><div class="card text-center p-3"><h2>${totalSol || 0}</h2><small>Solicitações</small></div></div>
+      <div class="col-md-3"><div class="card text-center p-3"><h2>${media}★</h2><small>Avaliação</small></div></div>
     </div>`;
 }
+
+render('perfil');

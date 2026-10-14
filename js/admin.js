@@ -20,10 +20,14 @@ document.querySelectorAll('#tabs a').forEach(a => a.onclick = () => {
   a.classList.add('active');
   rota(a.dataset.t);
 });
+
 rota('servicos');
 
 function rota(t){
   if(t === 'servicos') return renderServicos();
+  if(t === 'produtos') return renderProdutos();
+  if(t === 'lojas') return renderLojas();
+  if(t === 'compras') return renderCompras();
   if(t === 'utilizadores') return renderUsers();
   if(t === 'pedidos') return renderPedidos();
   if(t === 'solicitacoes') return renderSolicitacoes();
@@ -82,12 +86,111 @@ async function renderServicos(){
     const descricao = prompt('Nova descrição:', s.descricao);
     if(descricao === null) return;
     const preco = prompt('Novo preço:', s.preco || '');
-    await supabase.from('servicos').update({
-      titulo,
-      descricao,
-      preco: preco ? parseFloat(preco) : null
-    }).eq('id', s.id);
+    await supabase.from('servicos').update({ titulo, descricao, preco: preco ? parseFloat(preco) : null }).eq('id', s.id);
     renderServicos();
+  });
+}
+
+async function renderProdutos(){
+  const { data } = await supabase.from('produtos')
+    .select('*, profiles:vendedor_id(nome,email), categorias:categoria_id(nome)')
+    .order('criado_em', { ascending:false });
+
+  document.getElementById('conteudo').innerHTML = `
+    <h5>Produtos (${data?.length || 0})</h5>
+    <div class="table-responsive">
+      <table class="table table-dark table-striped align-middle">
+        <thead><tr><th>Nome</th><th>Vendedor</th><th>Preço</th><th>Entrega</th><th>Estado</th><th>Ações</th></tr></thead>
+        <tbody>${(data || []).map(p => `
+          <tr>
+            <td>${p.nome}<br><small>${p.categorias?.nome || 'Sem categoria'}</small></td>
+            <td>${p.profiles?.nome || '—'}<br><small>${p.profiles?.email || '—'}</small></td>
+            <td>${Number(p.preco || 0).toLocaleString('pt-AO')} mzn</td>
+            <td>${p.tipo_entrega || 'imediata'}</td>
+            <td><span class="badge ${p.ativo ? 'bg-success' : 'bg-secondary'}">${p.ativo ? 'Ativo' : 'Oculto'}</span></td>
+            <td>
+              <button class="btn btn-sm btn-danger btnDelProduto" data-id="${p.id}">Eliminar</button>
+            </td>
+          </tr>`).join('')}
+        </tbody>
+      </table>
+    </div>`;
+
+  document.querySelectorAll('.btnDelProduto').forEach(b => b.onclick = async () => {
+    if(!confirm('Eliminar produto?')) return;
+    await supabase.from('produtos').delete().eq('id', b.dataset.id);
+    renderProdutos();
+  });
+}
+
+async function renderLojas(){
+  const { data } = await supabase.from('lojas')
+    .select('*, profiles:vendedor_id(nome,email)')
+    .order('criado_em', { ascending:false });
+
+  document.getElementById('conteudo').innerHTML = `
+    <h5>Lojas (${data?.length || 0})</h5>
+    <div class="table-responsive">
+      <table class="table table-dark table-striped align-middle">
+        <thead><tr><th>Loja</th><th>Tipo</th><th>Vendedor</th><th>Status</th><th>Ações</th></tr></thead>
+        <tbody>${(data || []).map(l => `
+          <tr>
+            <td>${l.nome}</td>
+            <td>${l.tipo || '—'}</td>
+            <td>${l.profiles?.nome || '—'}<br><small>${l.profiles?.email || '—'}</small></td>
+            <td><span class="badge ${l.status === 'aprovada' ? 'bg-success' : l.status === 'pendente' ? 'bg-warning text-dark' : 'bg-secondary'}">${l.status || 'pendente'}</span></td>
+            <td>
+              ${l.status !== 'aprovada' ? `<button class="btn btn-sm btn-success btnAprovarLoja" data-id="${l.id}">Aprovar</button>` : ''}
+              <button class="btn btn-sm btn-danger btnRecusarLoja" data-id="${l.id}">Recusar</button>
+            </td>
+          </tr>`).join('')}
+        </tbody>
+      </table>
+    </div>`;
+
+  document.querySelectorAll('.btnAprovarLoja').forEach(b => b.onclick = async () => {
+    await supabase.from('lojas').update({ status: 'aprovada', aprovado_em: new Date().toISOString() }).eq('id', b.dataset.id);
+    const { data: loja } = await supabase.from('lojas').select('vendedor_id').eq('id', b.dataset.id).single();
+    if (loja) {
+      await supabase.from('profiles').update({ loja_subscricao_ativa: true, loja_subscricao_expira_em: new Date(Date.now() + 30 * 24 * 60 * 60 * 1000).toISOString() }).eq('id', loja.vendedor_id);
+    }
+    renderLojas();
+  });
+
+  document.querySelectorAll('.btnRecusarLoja').forEach(b => b.onclick = async () => {
+    await supabase.from('lojas').update({ status: 'recusada' }).eq('id', b.dataset.id);
+    renderLojas();
+  });
+}
+
+async function renderCompras(){
+  const { data } = await supabase.from('compras')
+    .select('*, itens_compra(*), cliente:cliente_id(nome,email), vendedor:vendedor_id(nome,email)')
+    .order('criado_em', { ascending:false });
+
+  document.getElementById('conteudo').innerHTML = `
+    <h5>Compras (${data?.length || 0})</h5>
+    ${(data || []).map(c => `
+      <div class="border rounded p-3 mb-3 bg-dark-subtle text-dark">
+        <div class="d-flex justify-content-between"><strong>${c.cliente?.nome || 'Cliente'}</strong><span class="badge bg-${c.status === 'aprovado' ? 'success' : c.status === 'pendente' ? 'warning text-dark' : 'secondary'}">${c.status || 'pendente'}</span></div>
+        <div class="small text-muted">Vendedor: ${c.vendedor?.nome || '—'} • ${formatDate(c.criado_em)}</div>
+        ${(c.itens_compra || []).map(item => `<div class="small mt-2">• ${item.nome} x ${item.quantidade || 1} • ${Number(item.preco || 0).toLocaleString('pt-AO')} mzn</div>`).join('')}
+        <div class="mt-2 fw-bold text-end">Total: ${Number(c.valor_total || 0).toLocaleString('pt-AO')} mzn</div>
+        <div class="mt-2 d-flex gap-2">
+          ${c.status !== 'aprovado' ? `<button class="btn btn-sm btn-success btnAprovarCompra" data-id="${c.id}">Aprovar</button>` : ''}
+          <button class="btn btn-sm btn-outline-danger btnRecusarCompra" data-id="${c.id}">Recusar</button>
+        </div>
+      </div>
+    `).join('') || '<p class="text-muted">Sem compras.</p>'}`;
+
+  document.querySelectorAll('.btnAprovarCompra').forEach(b => b.onclick = async () => {
+    await supabase.from('compras').update({ status: 'aprovado' }).eq('id', b.dataset.id);
+    renderCompras();
+  });
+
+  document.querySelectorAll('.btnRecusarCompra').forEach(b => b.onclick = async () => {
+    await supabase.from('compras').update({ status: 'recusada' }).eq('id', b.dataset.id);
+    renderCompras();
   });
 }
 
@@ -146,20 +249,14 @@ async function renderPedidos(){
     await supabase.from('pedidos_subscricao').update({ status:'aprovado' }).eq('id', b.dataset.id);
     const expira = new Date();
     expira.setMonth(expira.getMonth() + 1);
-    await supabase.from('profiles').update({
-      subscricao_ativa: true,
-      subscricao_expira_em: expira.toISOString()
-    }).eq('id', uid);
+    await supabase.from('profiles').update({ subscricao_ativa: true, subscricao_expira_em: expira.toISOString() }).eq('id', uid);
     renderPedidos();
   });
 
   document.querySelectorAll('.btnRec').forEach(b => b.onclick = async () => {
     const uid = b.dataset.u;
     await supabase.from('pedidos_subscricao').update({ status:'recusado' }).eq('id', b.dataset.id);
-    await supabase.from('profiles').update({
-      subscricao_ativa: false,
-      subscricao_expira_em: null
-    }).eq('id', uid);
+    await supabase.from('profiles').update({ subscricao_ativa: false, subscricao_expira_em: null }).eq('id', uid);
     renderPedidos();
   });
 }
@@ -202,7 +299,6 @@ async function renderSolicitacoes(){
 async function renderConvites(){
   const { data } = await supabase.from('profiles').select('*').order('criado_em', { ascending:false });
 
-  // Para cada utilizador (vendedor) obter quantos perfis usaram o seu código de convite
   const rows = await Promise.all((data || []).map(async u => {
     let usados = '—';
     if (u.role === 'vendedor' && u.convite_codigo) {
@@ -210,7 +306,6 @@ async function renderConvites(){
         const { count } = await supabase.from('profiles').select('*', { count: 'exact', head: true }).eq('convite_codigo_usado', u.convite_codigo);
         usados = String(count || 0);
       } catch (err) {
-        console.warn('Erro ao contar convites para', u.id, err);
         usados = '—';
       }
     }
@@ -229,9 +324,7 @@ async function renderConvites(){
     <div class="table-responsive">
       <table class="table table-dark table-striped align-middle">
         <thead><tr><th>Vendedor</th><th>Código</th><th>Registados</th><th>Ações</th></tr></thead>
-        <tbody>
-          ${rows.join('')}
-        </tbody>
+        <tbody>${rows.join('')}</tbody>
       </table>
     </div>`;
 }

@@ -180,14 +180,17 @@ function renderFeedCard(item){
     ? `<button class="btn btn-success btn-sm mt-2 addCartBtn" data-id="${item.id}" data-tipo="produto" data-nome="${item.nome}"><i class="bi bi-cart-plus"></i> Adicionar ao carrinho</button>`
     : `<button class="btn btn-success btn-sm mt-2 btnSolicitar" data-id="${item.id}" data-titulo="${item.titulo}"><i class="bi bi-whatsapp"></i> Solicitar Serviço</button>`;
 
+  const lojaNome = isProduto && item.loja?.nome ? `<div class="small text-muted mb-1"><i class="bi bi-shop"></i> ${item.loja.nome}</div>` : isProduto ? '<div class="small text-muted mb-1"><i class="bi bi-shop"></i> Produto independente</div>' : '';
+
   return `
     <div class="col-md-6 col-lg-4 pop-in" data-id="${item.id}" data-type="${item.tipo}">
       <div class="card h-100 shadow-sm service-card">
-        <a href="${isProduto ? `loja.html?loja=${item.loja_id || ''}` : `servico.html?servico=${item.id}`}"><img src="${foto}" loading="lazy" data-servico="${item.id}" class="card-img-top img-fade" style="height:200px;object-fit:cover" onload="this.classList.add('loaded')" onerror="this.src='https://via.placeholder.com/400x220?text=Sem+foto'"></a>
+        <a href="${isProduto ? `produto.html?produto=${item.id}` : `servico.html?servico=${item.id}`}"><img src="${foto}" loading="lazy" data-servico="${item.id}" class="card-img-top img-fade" style="height:200px;object-fit:cover" onload="this.classList.add('loaded')" onerror="this.src='https://via.placeholder.com/400x220?text=Sem+foto'"></a>
         <div class="card-body d-flex flex-column">
           <span class="small text-primary fw-semibold">${label}</span>
-          <h5 class="card-title"><a href="${isProduto ? `loja.html?loja=${item.loja_id || ''}` : `servico.html?servico=${item.id}`}" class="text-decoration-none text-dark">${item.nome || item.titulo}</a></h5>
+          <h5 class="card-title"><a href="${isProduto ? `produto.html?produto=${item.id}` : `servico.html?servico=${item.id}`}" class="text-decoration-none text-dark">${item.nome || item.titulo}</a></h5>
           <p class="small text-muted mb-1"><i class="bi bi-person"></i> ${item.profiles?.nome || 'Vendedor'}</p>
+          ${lojaNome}
           <p class="card-text small flex-grow-1">${(item.descricao || '').slice(0,120)}${(item.descricao || '').length > 120 ? '...' : ''}</p>
           <div class="d-flex justify-content-between align-items-center mt-2">
             <strong class="text-success">${preco}</strong>
@@ -216,7 +219,7 @@ async function loadNextPage(){
 
   const productQuery = feedState.type !== 'servicos' ? supabase
     .from('produtos')
-    .select('id, nome, descricao, preco, fotos, categoria_id, tipo_entrega, loja_id, ativo, criado_em, profiles:vendedor_id (id, nome)')
+    .select('id, nome, descricao, preco, fotos, categoria_id, tipo_entrega, loja_id, ativo, criado_em, profiles:vendedor_id (id, nome), loja:loja_id (id, nome)')
     .order('criado_em', { ascending:false })
     .limit(20) : Promise.resolve({ data: [] });
 

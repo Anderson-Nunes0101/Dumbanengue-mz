@@ -827,6 +827,22 @@ async function tabSubscricao(c) {
   };
 
   document.getElementById('btnSubLoja').onclick = async () => {
+    const { data: lojaExistente } = await supabase.from('lojas').select('id,status').eq('vendedor_id', user.id).maybeSingle();
+
+    if (!lojaExistente) {
+      const { error: lojaError } = await supabase.from('lojas').insert({
+        vendedor_id: user.id,
+        tipo: 'loja',
+        nome: `${perfil.nome || 'Loja'} em aprovação`,
+        descricao: 'Solicitação de criação de loja pendente de aprovação pelo admin.',
+        status: 'pendente'
+      });
+
+      if (lojaError) {
+        console.warn('Erro ao criar pedido de loja:', lojaError);
+      }
+    }
+
     const { error } = await supabase.from('pedidos_loja').insert({ vendedor_id: user.id, status: 'pendente', valor: 100 }).select().maybeSingle();
     if (!error) {
       const msg = encodeURIComponent(`Quero ativar a loja (vendedor: ${perfil.nome} - ${perfil.email}) - valor 100mt`);

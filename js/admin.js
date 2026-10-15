@@ -30,6 +30,7 @@ function rota(t){
   if(t === 'compras') return renderCompras();
   if(t === 'utilizadores') return renderUsers();
   if(t === 'pedidos') return renderPedidos();
+  if(t === 'pedidos_loja') return renderPedidosLoja();
   if(t === 'solicitacoes') return renderSolicitacoes();
   if(t === 'convites') return renderConvites();
   if(t === 'avaliacoes') return renderAvals();
@@ -258,6 +259,72 @@ async function renderPedidos(){
     await supabase.from('pedidos_subscricao').update({ status:'recusado' }).eq('id', b.dataset.id);
     await supabase.from('profiles').update({ subscricao_ativa: false, subscricao_expira_em: null }).eq('id', uid);
     renderPedidos();
+  });
+}
+
+async function renderPedidosLoja(){
+  const { data } = await supabase.from('pedidos_loja')
+    .select('*, profiles:vendedor_id(nome,email,numero)')
+    .order('criado_em', { ascending:false });
+
+  document.getElementById('conteudo').innerHTML = `
+    <h5>Pedidos de Criação de Loja</h5>
+    <div class="table-responsive">
+      <table class="table table-dark table-striped align-middle">
+        <thead><tr><th>Vendedor</th><th>Contacto</th><th>Valor</th><th>Data</th><th>Estado</th><th>Ações</th></tr></thead>
+        <tbody>${(data || []).map(p => `
+          <tr>
+            <td>${p.profiles?.nome || '—'}<br><small>${p.profiles?.email || '—'}</small></td>
+            <td>${p.profiles?.numero || '-'}</td>
+            <td>${Number(p.valor || 0).toLocaleString('pt-AO')} mzn</td>
+            <td>${formatDate(p.criado_em)}</td>
+            <td><span class="badge bg-secondary">${p.status || 'pendente'}</span></td>
+            <td>
+              <button class="btn btn-sm btn-success btnAprovLojaReq" data-id="${p.id}" data-u="${p.vendedor_id}">Aprovar</button>
+              <button class="btn btn-sm btn-danger btnRecLojaReq" data-id="${p.id}" data-u="${p.vendedor_id}">Recusar</button>
+            </td>
+          </tr>`).join('')}
+        </tbody>
+      </table>
+    </div>`;
+
+  document.querySelectorAll('.btnAprovLojaReq').forEach(b => b.onclick = async () => {
+    const uid = b.dataset.u;
+    await supabase.from('pedidos_loja').update({ status:'aprovado' }).eq('id', b.dataset.id);
+    const expira = new Date();
+    expira.setMonth(expira.getMonth() + 1);
+    await supabase.from('profiles').update({ loja_subscricao_ativa: true, loja_subscricao_expira_em: expira.toISOString() }).eq('id', uid);
+
+    const { data: pedido } = await supabase.from('pedidos_loja').select('vendedor_id').eq('id', b.dataset.id).single();
+    if (pedido) {
+      const { data: lojaAtual } = await supabase.from('lojas').select('id').eq('vendedor_id', pedido.vendedor_id).maybeSingle();
+      if (lojaAtual) {
+        await supabase.from('lojas').update({ status: 'aprovada', aprovado_em: new Date().toISOString() }).eq('id', lojaAtual.id);
+      } else {
+        const { data: perfilVendedor } = await supabase.from('profiles').select('nome').eq('id', pedido.vendedor_id).maybeSingle();
+        await supabase.from('lojas').insert({
+          vendedor_id: pedido.vendedor_id,
+          tipo: 'loja',
+          nome: `${perfilVendedor?.nome || 'Loja'} Oficial`,
+          descricao: 'Loja aprovada após solicitação.',
+          status: 'aprovada',
+          aprovado_em: new Date().toISOString()
+        });
+      }
+    }
+
+    renderPedidosLoja();
+  });
+
+  document.querySelectorAll('.btnRecLojaReq').forEach(b => b.onclick = async () => {
+    const uid = b.dataset.u;
+    await supabase.from('pedidos_loja').update({ status:'recusado' }).eq('id', b.dataset.id);
+    await supabase.from('profiles').update({ loja_subscricao_ativa: false, loja_subscricao_expira_em: null }).eq('id', uid);
+    const { data: lojaAtual } = await supabase.from('lojas').select('id').eq('vendedor_id', uid).maybeSingle();
+    if (lojaAtual) {
+      await supabase.from('lojas').update({ status: 'recusada' }).eq('id', lojaAtual.id);
+    }
+    renderPedidosLoja();
   });
 }
 

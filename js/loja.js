@@ -40,7 +40,7 @@ if (error || !loja) {
   const cards = [
     ...((produtosAtivos || []).map(p => `
       <div class="col-md-6 col-lg-4">
-        <div class="card h-100 shadow-sm">
+        <div class="card h-100 shadow-sm product-card-list" data-product-detail="${p.id}">
           <img src="${Array.isArray(p.fotos) && p.fotos[0] ? p.fotos[0] : 'https://via.placeholder.com/400x220?text=Produto'}" class="card-img-top" style="height: 200px; object-fit: cover;" />
           <div class="card-body">
             <span class="badge bg-primary mb-2">Produto</span>
@@ -48,7 +48,10 @@ if (error || !loja) {
             <p class="small text-muted">${(p.descricao || '').slice(0,120)}</p>
             <div class="fw-bold text-success">${Number(p.preco || 0).toLocaleString('pt-AO')} mzn</div>
             <div class="small text-muted mb-2">Entrega: ${p.tipo_entrega || 'imediata'}</div>
-            <button class="btn btn-success btn-sm w-100" data-add-product="${p.id}">Adicionar ao carrinho</button>
+            <div class="d-grid gap-2">
+              <a href="produto.html?produto=${p.id}" class="btn btn-outline-primary btn-sm">Ver detalhes</a>
+              <button class="btn btn-success btn-sm" data-add-product="${p.id}">Adicionar ao carrinho</button>
+            </div>
           </div>
         </div>
       </div>
@@ -92,8 +95,17 @@ if (error || !loja) {
     catch { alert('Não foi possível copiar o link da loja.'); }
   };
 
+  document.querySelectorAll('[data-product-detail]').forEach(card => {
+    card.onclick = (event) => {
+      if (event.target.closest('a, button')) return;
+      const id = Number(card.dataset.productDetail);
+      window.location.href = `produto.html?produto=${id}`;
+    };
+  });
+
   document.querySelectorAll('[data-add-product]').forEach(button => {
-    button.onclick = async () => {
+    button.onclick = async (event) => {
+      event.stopPropagation();
       const id = Number(button.dataset.addProduct);
       const item = (produtos || []).find(p => Number(p.id) === id);
       if (item) addToCart(item);

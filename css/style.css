@@ -106,8 +106,45 @@ footer{padding:3rem 0}
 #searchSuggestions{max-height:320px;overflow:auto;border-radius:12px; box-shadow:0 12px 25px rgba(15,23,42,.12)}
 #searchSuggestions .list-group-item{cursor:pointer}
 
+.store-card, .subscription-card, .purchase-card, .store-form-card {
+  position: relative;
+  overflow: hidden;
+  border: 1px solid rgba(148,163,184,.18);
+  background: linear-gradient(180deg, #ffffff 0%, #f9fbff 100%);
+  box-shadow: 0 18px 30px rgba(15,23,42,.04);
+  animation: slideUp .35s ease;
+}
+
+.store-card::before, .purchase-card::before, .subscription-card::before, .store-form-card::before {
+  content: "";
+  position: absolute;
+  inset: 0 auto auto 0;
+  width: 100%;
+  height: 4px;
+  background: linear-gradient(90deg, #0d6efd, #8b5cf6, #10b981);
+}
+
+.purchase-card .purchase-meta {
+  background: rgba(13,110,253,.03);
+  border: 1px solid rgba(13,110,253,.08);
+  border-radius: 14px;
+  padding: .9rem;
+}
+
+.purchase-items {
+  border-radius: 14px;
+  background: rgba(15,23,42,.02);
+  padding: .2rem .4rem;
+}
+
+.subscription-card .bg-light {
+  background: linear-gradient(135deg, rgba(13,110,253,.05), rgba(16,185,129,.06)) !important;
+}
+
 @keyframes popIn{from{opacity:0; transform:translateY(12px) scale(.98)}to{opacity:1; transform:none}}
 .pop-in{animation:popIn .36s ease}
+
+@keyframes slideUp{from{opacity:0; transform:translateY(10px)} to{opacity:1; transform:none}}
 
 .card .overlay{position:absolute;inset:0;background:linear-gradient(180deg,transparent,rgba(0,0,0,0.08));}
 .container{max-width:1100px}

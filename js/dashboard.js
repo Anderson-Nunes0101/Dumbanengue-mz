@@ -77,6 +77,24 @@ function normalizeStatusLabel(status) {
   return 'pendente';
 }
 
+function statusClass(status = 'pendente') {
+  const value = String(status || 'pendente').trim().toLowerCase();
+  if (['aprovado', 'aprovada', 'aceita', 'aceite', 'aceito', 'concluida', 'concluido'].includes(value)) return 'success';
+  if (['pendente'].includes(value)) return 'warning';
+  if (['recusada', 'recusado'].includes(value)) return 'danger';
+  return 'info';
+}
+
+function formatDateTime(value) {
+  if (!value) return { data: '—', hora: '—' };
+  const d = new Date(value);
+  if (Number.isNaN(d.getTime())) return { data: '—', hora: '—' };
+  return {
+    data: d.toLocaleDateString('pt-AO', { day: '2-digit', month: '2-digit', year: 'numeric' }),
+    hora: d.toLocaleTimeString('pt-AO', { hour: '2-digit', minute: '2-digit' })
+  };
+}
+
 function render(tab) {
   const c = document.getElementById('conteudo');
   if (tab === 'perfil') return tabPerfil(c);
@@ -553,10 +571,10 @@ async function tabLojas(c) {
   const { data: lojas } = await supabase.from('lojas').select('*').eq('vendedor_id', user.id).order('criado_em', { ascending: false });
 
   c.innerHTML = `
-    <div class="card shadow-sm mb-4">
+    <div class="card shadow-sm mb-4 store-form-card">
       <div class="card-body">
-        <h5>Criar loja</h5>
-        <div class="alert alert-info small">Loja aprovada: 100mt. Só pode ter uma loja por cada subscrição ativa.</div>
+        <h5 class="mb-3"><i class="bi bi-shop-window"></i> Criar loja</h5>
+        <div class="alert alert-info small rounded-pill border-0">Loja aprovada: 100mt. Só pode ter uma loja por cada subscrição ativa.</div>
         <form id="formLoja">
           <select class="form-select mb-2" name="tipo" required>
             <option value="">Tipo de loja...</option>
@@ -568,20 +586,20 @@ async function tabLojas(c) {
           </select>
           <input class="form-control mb-2" name="nome" placeholder="Nome da loja" required>
           <textarea class="form-control mb-2" name="descricao" rows="3" placeholder="Descrição da loja" required></textarea>
-          <button class="btn btn-primary" type="submit" id="btnCriarLoja">Solicitar aprovação</button>
+          <button class="btn btn-primary px-3" type="submit" id="btnCriarLoja">Solicitar aprovação</button>
         </form>
         <div id="msgLoja" class="mt-2"></div>
       </div>
     </div>
     <div>
-      <h5>Minhas Lojas</h5>
+      <h5 class="mb-3">Minhas Lojas</h5>
       ${(lojas || []).length ? (lojas || []).map(loja => `
-        <div class="card mb-2">
+        <div class="card mb-3 store-card">
           <div class="card-body d-flex justify-content-between align-items-center flex-wrap gap-2">
             <div>
               <strong>${loja.nome}</strong><br>
               <small class="text-muted">${loja.tipo || 'Loja'} • ${loja.descricao || 'Sem descrição'}</small>
-              <div class="mt-2"><span class="badge ${loja.status === 'aprovada' ? 'bg-success' : loja.status === 'pendente' ? 'bg-warning text-dark' : 'bg-danger'}">${loja.status || 'pendente'}</span></div>
+              <div class="mt-2"><span class="status-pill ${statusClass(loja.status)}">${loja.status || 'pendente'}</span></div>
             </div>
             <div class="d-flex gap-2">
               <button class="btn btn-sm btn-outline-primary btnCopyLoja" data-id="${loja.id}">Copiar link</button>
@@ -776,24 +794,69 @@ async function tabSolicitacoes(c) {
 }
 
 async function tabCompras(c) {
-  const { data } = perfil.role === 'vendedor'
-    ? await supabase.from('compras').select('*, itens_compra(*), profiles:cliente_id(nome,email)').eq('vendedor_id', user.id).order('criado_em', { ascending: false })
-    : await supabase.from('compras').select('*, itens_compra(*), profiles:vendedor_id(nome,email)').eq('cliente_id', user.id).order('criado_em', { ascending: false });
+  const { data } = await supabase
+    .from('compras')
+    .select('*, itens_compra(*), cliente:cliente_id(nome,email), vendedor:vendedor_id(nome,email)')
+    .or(`cliente_id.eq.${user.id},vendedor_id.eq.${user.id}`)
+    .order('criado_em', { ascending: false });
 
-  c.innerHTML = `<h5>Histórico de Compras</h5>${(data || []).length ? (data || []).map(compra => `
-    <div class="card mb-3">
-      <div class="card-body">
-        <div class="d-flex justify-content-between align-items-center mb-2">
-          <strong>${perfil.role === 'vendedor' ? 'Compra para cliente' : 'Compra'}</strong>
-          <span class="badge ${compra.status === 'aprovado' ? 'bg-success' : compra.status === 'pendente' ? 'bg-warning text-dark' : 'bg-secondary'}">${compra.status || 'pendente'}</span>
+  const rows = (data || []).map(compra => {
+    const status = String(compra.status || 'pendente');
+    const { data: dataCompra, hora: horaCompra } = formatDateTime(compra.criado_em);
+    const total = Number(compra.valor_total || 0);
+    const partner = perfil.role === 'vendedor'
+      ? (compra.cliente?.nome || 'Cliente')
+      : (compra.vendedor?.nome || 'Vendedor');
+
+    return `
+      <div class="card mb-3 purchase-card">
+        <div class="card-body">
+          <div class="d-flex justify-content-between align-items-center mb-3 gap-2 flex-wrap">
+            <div>
+              <div class="small text-uppercase text-primary fw-bold mb-1">${perfil.role === 'vendedor' ? 'Compra para cliente' : 'Compra'}</div>
+              <strong>${partner}</strong>
+            </div>
+            <span class="status-pill ${statusClass(status)}">${status}</span>
+          </div>
+
+          <div class="purchase-meta row g-2 mb-3">
+            <div class="col-6 col-md-3">
+              <small class="text-muted d-block">Data</small>
+              <strong>${dataCompra}</strong>
+            </div>
+            <div class="col-6 col-md-3">
+              <small class="text-muted d-block">Hora</small>
+              <strong>${horaCompra}</strong>
+            </div>
+            <div class="col-6 col-md-3">
+              <small class="text-muted d-block">Preço</small>
+              <strong>${total.toLocaleString('pt-AO')} mzn</strong>
+            </div>
+            <div class="col-6 col-md-3">
+              <small class="text-muted d-block">Status</small>
+              <strong>${status}</strong>
+            </div>
+          </div>
+
+          <div class="purchase-items">
+            ${(compra.itens_compra || []).length ? (compra.itens_compra || []).map(item => `
+              <div class="d-flex justify-content-between align-items-center py-2 border-bottom">
+                <span>${item.nome}</span>
+                <span class="text-end">
+                  <span class="fw-semibold">${Number(item.preco || 0).toLocaleString('pt-AO')} mzn</span>
+                  <span class="text-muted small"> x ${item.quantidade || 1}</span>
+                </span>
+              </div>
+            `).join('') : '<div class="small text-muted">Sem itens nesta compra.</div>'}
+          </div>
+
+          <div class="mt-3 text-end fw-bold fs-5 text-success">Total: ${total.toLocaleString('pt-AO')} mzn</div>
         </div>
-        <div class="small text-muted mb-2">${perfil.role === 'vendedor' ? (compra.profiles?.nome || 'Cliente') : (compra.profiles?.nome || 'Vendedor')}</div>
-        <div class="small text-muted mb-2">${formatDate(compra.criado_em)}</div>
-        ${(compra.itens_compra || []).map(item => `<div class="d-flex justify-content-between small"><span>${item.nome}</span><span>${Number(item.preco || 0).toLocaleString('pt-AO')} mzn x ${item.quantidade || 1}</span></div>`).join('') || '<div class="small text-muted">Sem itens.</div>'}
-        <div class="mt-2 text-end fw-bold">Total: ${Number(compra.valor_total || 0).toLocaleString('pt-AO')} mzn</div>
       </div>
-    </div>
-  `).join('') : '<p class="text-muted">Nenhuma compra registada.</p>'}`;
+    `;
+  }).join('');
+
+  c.innerHTML = `<h5 class="mb-3"><i class="bi bi-receipt"></i> Histórico de Compras</h5>${rows.length ? rows : '<div class="alert alert-info">Nenhuma compra registada.</div>'}`;
 }
 
 async function tabSubscricao(c) {
@@ -803,14 +866,28 @@ async function tabSubscricao(c) {
   }
 
   c.innerHTML = `
-    <div class="card shadow-sm">
+    <div class="card shadow-sm subscription-card">
       <div class="card-body">
-        <h5><i class="bi bi-star-fill text-warning"></i> Subscrição Vendedor</h5>
-        <p>Preço: <strong>${PRECO_SUBSCRICAO}</strong></p>
-        <p>Loja: <strong>100mt</strong></p>
-        <p>Estado: ${perfil.subscricao_ativa ? '<span class="badge bg-success">Ativa</span>' : '<span class="badge bg-secondary">Inativa</span>'}</p>
-        <p><strong>Expira em:</strong> ${perfil.subscricao_expira_em ? formatDate(perfil.subscricao_expira_em) : 'Sem prazo definido'}</p>
-        <div class="d-flex gap-2 flex-wrap">
+        <h5 class="mb-3"><i class="bi bi-star-fill text-warning"></i> Subscrição Vendedor</h5>
+        <div class="row g-3">
+          <div class="col-md-6">
+            <div class="p-3 rounded-4 bg-light border">
+              <small class="text-muted d-block mb-1">Preço</small>
+              <strong>${PRECO_SUBSCRICAO}</strong>
+            </div>
+          </div>
+          <div class="col-md-6">
+            <div class="p-3 rounded-4 bg-light border">
+              <small class="text-muted d-block mb-1">Loja</small>
+              <strong>100mt</strong>
+            </div>
+          </div>
+        </div>
+        <div class="mt-3">
+          <p class="mb-2">Estado: ${perfil.subscricao_ativa ? '<span class="badge bg-success">Ativa</span>' : '<span class="badge bg-secondary">Inativa</span>'}</p>
+          <p class="mb-0"><strong>Expira em:</strong> ${perfil.subscricao_expira_em ? formatDate(perfil.subscricao_expira_em) : 'Sem prazo definido'}</p>
+        </div>
+        <div class="d-flex gap-2 flex-wrap mt-4">
           <button class="btn btn-success" id="btnSub"><i class="bi bi-whatsapp"></i> Fazer Subscrição</button>
           <button class="btn btn-warning" id="btnSubLoja"><i class="bi bi-shop"></i> Solicitar Loja</button>
         </div>
@@ -827,6 +904,24 @@ async function tabSubscricao(c) {
   };
 
   document.getElementById('btnSubLoja').onclick = async () => {
+    if (!perfil || perfil.role !== 'vendedor') {
+      showToast('Apenas vendedores podem solicitar loja.', 'danger');
+      return;
+    }
+
+    const { data: pedidoExistente } = await supabase
+      .from('pedidos_loja')
+      .select('id,status')
+      .eq('vendedor_id', user.id)
+      .order('criado_em', { ascending: false })
+      .limit(1)
+      .maybeSingle();
+
+    if (pedidoExistente && ['pendente', 'aprovado'].includes((pedidoExistente.status || '').toLowerCase())) {
+      showToast('Já existe um pedido de loja em andamento.', 'danger');
+      return;
+    }
+
     const { data: lojaExistente } = await supabase.from('lojas').select('id,status').eq('vendedor_id', user.id).maybeSingle();
 
     if (!lojaExistente) {
@@ -839,16 +934,25 @@ async function tabSubscricao(c) {
       });
 
       if (lojaError) {
-        console.warn('Erro ao criar pedido de loja:', lojaError);
+        console.warn('Erro ao criar a loja pendente:', lojaError);
       }
     }
 
-    const { error } = await supabase.from('pedidos_loja').insert({ vendedor_id: user.id, status: 'pendente', valor: 100 }).select().maybeSingle();
-    if (!error) {
-      const msg = encodeURIComponent(`Quero ativar a loja (vendedor: ${perfil.nome} - ${perfil.email}) - valor 100mt`);
-      window.open(`https://wa.me/${WHATSAPP_ADMIN}?text=${msg}`, '_blank');
-      showToast('Pedido de loja enviado ao admin.');
+    const { error } = await supabase.from('pedidos_loja').insert({
+      vendedor_id: user.id,
+      status: 'pendente',
+      valor: 100
+    });
+
+    if (error) {
+      console.error('Erro ao registrar pedido de loja:', error);
+      showToast('Não foi possível registrar o pedido de loja: ' + error.message, 'danger');
+      return;
     }
+
+    const msg = encodeURIComponent(`Quero ativar a loja (vendedor: ${perfil.nome} - ${perfil.email}) - valor 100mt`);
+    window.open(`https://wa.me/${WHATSAPP_ADMIN}?text=${msg}`, '_blank');
+    showToast('Pedido de loja enviado ao admin.');
   };
 }
 

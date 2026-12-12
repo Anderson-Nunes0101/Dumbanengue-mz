@@ -1,7 +1,9 @@
+import { createClient } from 'https://cdn.jsdelivr.net/npm/@supabase/supabase-js@2/+esm';
 
-const SUPABASE_URL = process.env.SUPABASE_URL;
-const SUPABASE_ANON_KEY = process.env.SUPABASE_ANON_KEY;
-export const supabase = window.supabase ? window.supabase.createClient(SUPABASE_URL, SUPABASE_ANON_KEY) : null;
+const SUPABASE_URL = 'https://xmvxyxikwspkbzpstdrl.supabase.co';
+const SUPABASE_ANON_KEY = 'sb_publishable_S2X6DJBBgFsnWDBCzelxbg_n5loN3az';
+
+export const supabase = createClient(SUPABASE_URL, SUPABASE_ANON_KEY);
 
 
 export const WHATSAPP_ADMIN = '258841905479'; // sem + e sem espaços

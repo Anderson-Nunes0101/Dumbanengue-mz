@@ -1,0 +1,7 @@
+{
+  "name": "Dumbanengue-mz",
+  "description": "Marketplace de serviços, lojas e fretes com rastreio em tempo real em Moçambique.",
+  "requestFramePermissions": [
+    "geolocation"
+  ]
+}

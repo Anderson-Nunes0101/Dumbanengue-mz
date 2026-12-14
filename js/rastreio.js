@@ -1,0 +1,476 @@
+import {
+  supabase,
+  formatDate,
+  formatMoney,
+  escapeHtml,
+  showToast,
+  generateTrackingCode,
+  getSystemConfig,
+  calculateFreightQuote,
+  getTrackingEvents,
+  recordTrackingEvent,
+  createNotification,
+  getStatusMeta,
+  safeInsert,
+  safeQuery,
+  buildWhatsAppAdminUrl,
+  openAdminWhatsApp,
+  getUserLocation,
+  BENFICA_ORIGIN,
+  MAPUTO_CENTER
+} from './supabase.js';
+import {
+  MOZ_ZONES,
+  createRoutePickerMap,
+  createLiveTrackerMap
+} from './frete.js';
+
+const params = new URLSearchParams(location.search);
+let currentUser = null;
+let pickerInstance = null;
+let liveTrackerInstance = null;
+let realtimeChannel = null;
+let systemConfig = await getSystemConfig();
+
+const { data: { session } } = await supabase.auth.getSession();
+currentUser = session?.user || null;
+
+function renderNav() {
+  const el = document.getElementById('navAuth');
+  if (!el) return;
+  if (currentUser) {
+    el.innerHTML = `
+      <a href="dashboard.html" class="btn btn-outline-primary btn-sm">Dashboard</a>
+      <a href="carrinho.html" class="btn btn-primary btn-sm"><i class="bi bi-cart3"></i></a>
+    `;
+  } else {
+    el.innerHTML = `
+      <a href="login.html" class="btn btn-outline-primary btn-sm">Entrar</a>
+      <a href="cadastro.html" class="btn btn-primary btn-sm">Criar conta</a>
+    `;
+  }
+}
+renderNav();
+
+// Switch between Rastrear and Solicitar Frete
+const modeButtons = document.querySelectorAll('#modeTabs [data-mode]');
+function switchMode(mode) {
+  modeButtons.forEach(b => b.classList.toggle('active', b.dataset.mode === mode));
+  document.getElementById('secRastrear').classList.toggle('d-none', mode !== 'rastrear');
+  document.getElementById('secFrete').classList.toggle('d-none', mode !== 'frete');
+  if (mode === 'frete') {
+    initFretePicker();
+  }
+}
+
+modeButtons.forEach(b => {
+  b.onclick = () => switchMode(b.dataset.mode);
+});
+
+async function lookupCode(codigo) {
+  const clean = String(codigo || '').trim().toUpperCase();
+  if (!clean) return;
+  document.getElementById('codigoInput').value = clean;
+
+  const container = document.getElementById('resultadoRastreio');
+  container.innerHTML = `<div class="card p-4 border-0 shadow-sm"><div class="skeleton-box mb-3" style="height:28px;width:240px;"></div><div class="skeleton-box" style="height:220px;"></div></div>`;
+
+  // Search fretes, compras, solicitacoes
+  const [freteRes, compraRes, solRes] = await Promise.all([
+    safeQuery(supabase.from('fretes').select('*').eq('codigo_rastreio', clean).maybeSingle(), { data: null }),
+    safeQuery(supabase.from('compras').select('*, itens_compra(*)').eq('codigo_rastreio', clean).maybeSingle(), { data: null }),
+    safeQuery(supabase.from('solicitacoes').select('*, servicos(titulo, endereco)').eq('codigo_rastreio', clean).maybeSingle(), { data: null })
+  ]);
+
+  let frete = freteRes?.data || null;
+  const compra = compraRes?.data || null;
+  const solicitacao = solRes?.data || null;
+
+  if (!frete && compra?.frete_id) {
+    const f2 = await safeQuery(supabase.from('fretes').select('*').eq('id', compra.frete_id).maybeSingle(), { data: null });
+    frete = f2?.data || null;
+  }
+  if (!frete && compra) {
+    const f3 = await safeQuery(supabase.from('fretes').select('*').eq('compra_id', compra.id).maybeSingle(), { data: null });
+    frete = f3?.data || null;
+  }
+
+  const events = await getTrackingEvents(clean);
+
+  if (!frete && !compra && !solicitacao && events.length === 0) {
+    container.innerHTML = `
+      <div class="alert alert-warning d-flex align-items-center gap-2">
+        <i class="bi bi-search"></i>
+        <div>Nenhum pedido ou frete encontrado com o código <strong class="tabular-nums">${escapeHtml(clean)}</strong>. Verifique o código ou faça login para consultar os seus pedidos abaixo.</div>
+      </div>`;
+    return;
+  }
+
+  const mainRecord = frete || compra || solicitacao || events[0];
+  const currentStatus = frete?.status || compra?.status_rastreio || compra?.status || solicitacao?.status || events[0]?.status || 'pendente';
+  const meta = getStatusMeta(currentStatus);
+  const isRejected = ['recusada', 'recusado', 'cancelado'].includes(String(currentStatus).toLowerCase());
+
+  const steps = [
+    { label: 'Pedido Criado', icon: 'bi-receipt' },
+    { label: 'Aprovado Admin', icon: 'bi-shield-check' },
+    { label: compra || frete ? 'Em Preparação' : 'Aceite Vendedor', icon: 'bi-box-seam' },
+    { label: 'Em Trânsito', icon: 'bi-truck' },
+    { label: 'Concluído', icon: 'bi-check2-all' }
+  ];
+
+  const stepperHtml = steps.map((st, idx) => {
+    const cls = isRejected ? (idx === 0 ? 'rejected' : '') : (meta.step > idx ? 'done' : meta.step === idx ? 'active' : '');
+    return `
+      <div class="tracking-step ${cls}">
+        <div class="tracking-step-icon"><i class="bi ${st.icon}"></i></div>
+        <div class="small fw-semibold">${st.label}</div>
+      </div>`;
+  }).join('');
+
+  const timelineHtml = events.length
+    ? events.map(ev => `
+      <div class="timeline-item">
+        <span class="timeline-dot"></span>
+        <div class="d-flex justify-content-between align-items-start gap-2 flex-wrap">
+          <strong class="small">${escapeHtml(ev.titulo)}</strong>
+          <span class="small text-muted tabular-nums">${formatDate(ev.criado_em)}</span>
+        </div>
+        ${ev.descricao ? `<div class="small text-muted">${escapeHtml(ev.descricao)}</div>` : ''}
+      </div>`).join('')
+    : '<p class="small text-muted mb-0">Aguardando próximas atualizações do sistema.</p>';
+
+  const hasMap = Boolean(frete || (compra?.entrega_lat && compra?.entrega_lng) || (solicitacao?.cliente_lat && solicitacao?.cliente_lng));
+
+  container.innerHTML = `
+    <div class="card border-0 shadow-sm mb-4 tab-animate" style="border: 1px solid var(--border-hairline) !important; border-radius: var(--radius-lg);">
+      <div class="card-body p-3 p-md-4">
+        <div class="d-flex justify-content-between align-items-start flex-wrap gap-3 mb-4">
+          <div>
+            <div class="meta-line mb-1">
+              <span>Código de rastreio</span>
+              <span class="meta-sep">·</span>
+              <span class="tabular-nums fw-semibold text-dark">${escapeHtml(clean)}</span>
+            </div>
+            <h4 class="mb-1">
+              ${frete ? 'Frete &amp; Entrega ao Vivo' : compra ? 'Encomenda de Produtos' : solicitacao ? escapeHtml(solicitacao.servicos?.titulo || 'Solicitação de Serviço') : 'Registo de Rastreio'}
+            </h4>
+            ${mainRecord?.criado_em ? `<div class="small text-muted">Registado em ${formatDate(mainRecord.criado_em)}</div>` : ''}
+          </div>
+          <div class="d-flex flex-column align-items-end gap-2">
+            <span class="status-label ${meta.cls}"><i class="bi ${meta.icon}"></i>${escapeHtml(meta.label)}</span>
+            <a href="${escapeHtml(buildWhatsAppAdminUrl(`Olá Admin! Acompanhamento de pedido no Dumbanengue-mz:\n• Código: ${clean}`))}" target="_blank" rel="noopener noreferrer" class="btn btn-success btn-sm">
+              <i class="bi bi-whatsapp me-1"></i>Falar com Admin no WhatsApp
+            </a>
+          </div>
+        </div>
+
+        <div class="tracking-stepper mb-4">${stepperHtml}</div>
+
+        <div class="row g-4">
+          ${hasMap ? `
+          <div class="col-lg-7">
+            <div class="d-flex justify-content-between align-items-center mb-2">
+              <strong class="small text-uppercase text-muted">Mapa em Tempo Real</strong>
+              <span class="small tabular-nums fw-semibold text-primary" id="liveEtaBadge">
+                ${frete ? `${frete.distancia_km || '—'} km · ${frete.tempo_estimado_min || '—'} min` : 'Localização confirmada'}
+              </span>
+            </div>
+            <div id="liveTrackerMap" class="map-frame"></div>
+            ${frete ? `
+            <div class="d-flex flex-wrap justify-content-between align-items-center gap-2 mt-2 small text-muted">
+              <span><i class="bi bi-truck me-1"></i>${escapeHtml(frete.entregador_nome || 'Motorista atribuído')} (${escapeHtml(frete.tipo_veiculo || 'moto')})</span>
+              <span class="tabular-nums">Frete: <strong class="text-dark">${formatMoney(frete.valor_frete)}</strong></span>
+            </div>` : ''}
+          </div>` : ''}
+
+          <div class="${hasMap ? 'col-lg-5' : 'col-12'}">
+            <strong class="small text-uppercase text-muted d-block mb-3">Histórico de Atualizações</strong>
+            <div class="timeline-list">${timelineHtml}</div>
+          </div>
+        </div>
+      </div>
+    </div>
+  `;
+
+  if (hasMap) {
+    const mapPayload = frete || {
+      origem_lat: MAPUTO_CENTER.lat,
+      origem_lng: MAPUTO_CENTER.lng,
+      destino_lat: compra?.entrega_lat || solicitacao?.cliente_lat || MAPUTO_CENTER.lat + 0.012,
+      destino_lng: compra?.entrega_lng || solicitacao?.cliente_lng || MAPUTO_CENTER.lng + 0.012,
+      entregador_lat: MAPUTO_CENTER.lat,
+      entregador_lng: MAPUTO_CENTER.lng,
+      tipo_veiculo: 'moto'
+    };
+    liveTrackerInstance = await createLiveTrackerMap('liveTrackerMap', mapPayload);
+    if (frete) subscribeLiveFreight(frete.id, clean);
+  }
+}
+
+function subscribeLiveFreight(freteId, codigo) {
+  if (realtimeChannel) {
+    supabase.removeChannel(realtimeChannel);
+    realtimeChannel = null;
+  }
+
+  realtimeChannel = supabase
+    .channel(`track-${codigo}`)
+    .on('postgres_changes', { event: 'UPDATE', schema: 'public', table: 'fretes', filter: `id=eq.${freteId}` }, payload => {
+      const updated = payload.new;
+      if (liveTrackerInstance && updated.entregador_lat && updated.entregador_lng) {
+        liveTrackerInstance.updateCourierPosition(updated.entregador_lat, updated.entregador_lng);
+        const m = liveTrackerInstance.getRemainingMetrics();
+        const badge = document.getElementById('liveEtaBadge');
+        if (badge) badge.textContent = `${m.km} km restantes · ~${m.eta} min`;
+      }
+      if (updated.status) {
+        const meta = getStatusMeta(updated.status);
+        showToast(`Atualização ao vivo: ${meta.label}`, 'info');
+      }
+    })
+    .on('postgres_changes', { event: 'INSERT', schema: 'public', table: 'rastreio_eventos', filter: `codigo_rastreio=eq.${codigo}` }, () => {
+      lookupCode(codigo);
+    })
+    .subscribe();
+}
+
+async function loadMyOrders() {
+  const el = document.getElementById('meusPedidosRastreio');
+  if (!el) return;
+  if (!currentUser) {
+    el.innerHTML = `
+      <div class="card border-0 shadow-sm p-4 text-center" style="border: 1px solid var(--border-hairline) !important;">
+        <p class="mb-2 text-muted">Entre na sua conta para ver automaticamente todos os seus pedidos, serviços e fretes.</p>
+        <div><a href="login.html" class="btn btn-outline-primary btn-sm">Entrar na conta</a></div>
+      </div>`;
+    return;
+  }
+
+  const [{ data: compras }, { data: sols }, { data: fretes }] = await Promise.all([
+    safeQuery(supabase.from('compras').select('*').eq('cliente_id', currentUser.id).order('criado_em', { ascending: false }).limit(10), { data: [] }),
+    safeQuery(supabase.from('solicitacoes').select('*, servicos(titulo)').eq('cliente_id', currentUser.id).order('criado_em', { ascending: false }).limit(10), { data: [] }),
+    safeQuery(supabase.from('fretes').select('*').eq('cliente_id', currentUser.id).order('criado_em', { ascending: false }).limit(10), { data: [] })
+  ]);
+
+  const combined = [
+    ...(fretes || []).map(f => ({
+      codigo: f.codigo_rastreio,
+      titulo: `Frete (${f.tipo_veiculo}) · ${f.origem_endereco || 'Origem'} → ${f.destino_endereco || 'Destino'}`,
+      status: f.status,
+      valor: f.valor_frete,
+      data: f.criado_em,
+      tipo: 'Frete'
+    })),
+    ...(compras || []).map(c => ({
+      codigo: c.codigo_rastreio || `CMP-${c.id}`,
+      titulo: `Encomenda de Produtos #${c.id}`,
+      status: c.status_rastreio || c.status,
+      valor: c.valor_total,
+      data: c.criado_em,
+      tipo: 'Produto'
+    })),
+    ...(sols || []).map(s => ({
+      codigo: s.codigo_rastreio || `SRV-${s.id}`,
+      titulo: s.servicos?.titulo || `Serviço #${s.id}`,
+      status: s.status,
+      valor: s.frete_valor || null,
+      data: s.criado_em,
+      tipo: 'Serviço'
+    }))
+  ].sort((a, b) => new Date(b.data) - new Date(a.data));
+
+  el.innerHTML = `
+    <div class="d-flex justify-content-between align-items-center mb-3">
+      <h5 class="mb-0">Meus Pedidos &amp; Rastreios</h5>
+      <span class="small text-muted tabular-nums">${combined.length} registo(s)</span>
+    </div>
+    ${combined.length ? `
+    <div class="row g-3">
+      ${combined.map(item => {
+        const meta = getStatusMeta(item.status);
+        return `
+          <div class="col-md-6">
+            <div class="card border-0 shadow-sm h-100" style="border: 1px solid var(--border-hairline) !important;">
+              <div class="card-body d-flex flex-column justify-content-between gap-2">
+                <div>
+                  <div class="d-flex justify-content-between align-items-center gap-2 mb-1">
+                    <span class="meta-line"><span>${item.tipo}</span><span class="meta-sep">·</span><span class="tabular-nums fw-semibold text-dark">${escapeHtml(item.codigo)}</span></span>
+                    <span class="status-label ${meta.cls}"><i class="bi ${meta.icon}"></i>${escapeHtml(meta.label)}</span>
+                  </div>
+                  <div class="fw-semibold">${escapeHtml(item.titulo)}</div>
+                  <div class="small text-muted">${formatDate(item.data)}</div>
+                </div>
+                <div class="d-flex justify-content-between align-items-center pt-2 border-top">
+                  <span class="tabular-nums fw-semibold text-primary">${item.valor ? formatMoney(item.valor) : 'Serviço'}</span>
+                  <button type="button" class="btn btn-sm btn-outline-primary btnTrackItem" data-code="${escapeHtml(item.codigo)}">
+                    <i class="bi bi-geo-alt me-1"></i>Rastrear
+                  </button>
+                </div>
+              </div>
+            </div>
+          </div>`;
+      }).join('')}
+    </div>` : '<div class="alert alert-info">Ainda não existem encomendas ou solicitações registadas.</div>'}
+  `;
+
+  el.querySelectorAll('.btnTrackItem').forEach(btn => {
+    btn.onclick = () => {
+      lookupCode(btn.dataset.code);
+      window.scrollTo({ top: 0, behavior: 'smooth' });
+    };
+  });
+}
+
+// Standalone Freight Booking (Partida fixa: Benfica — George Dimitrov)
+async function initFretePicker() {
+  if (pickerInstance) {
+    setTimeout(() => pickerInstance.map.invalidateSize(), 120);
+    return;
+  }
+
+  const selDestino = document.getElementById('selDestinoZona');
+  const destInput = document.getElementById('destinoEndereco');
+
+  const zoneOpts = MOZ_ZONES.map((z, i) => `<option value="${i}">${z.name}</option>`).join('');
+  selDestino.innerHTML = zoneOpts;
+  selDestino.selectedIndex = 0;
+  destInput.value = MOZ_ZONES[0].name;
+
+  pickerInstance = await createRoutePickerMap('fretePickerMap', {
+    origem: { ...BENFICA_ORIGIN },
+    destino: { lat: MOZ_ZONES[0].lat, lng: MOZ_ZONES[0].lng, endereco: MOZ_ZONES[0].name },
+    lockOrigin: true,
+    onChange: updateFreteSummary
+  });
+
+  selDestino.onchange = () => {
+    const z = MOZ_ZONES[Number(selDestino.value)];
+    destInput.value = z.name;
+    pickerInstance.setDestino(z.lat, z.lng, z.name);
+  };
+
+  document.getElementById('btnMyGps').onclick = async () => {
+    const btn = document.getElementById('btnMyGps');
+    const prevHtml = btn.innerHTML;
+    btn.disabled = true;
+    btn.innerHTML = '<span class="spinner-border spinner-border-sm me-1"></span>A localizar...';
+    try {
+      const loc = await getUserLocation();
+      const label = loc.label || `GPS Atual (${loc.lat}, ${loc.lng})`;
+      destInput.value = label;
+      pickerInstance.setDestino(loc.lat, loc.lng, label);
+      showToast(
+        loc.approximate
+          ? 'Localização aproximada marcada! Clique no mapa para ajustar o destino exato.'
+          : 'Localização GPS atualizada no mapa!',
+        loc.approximate ? 'info' : 'success'
+      );
+    } catch (err) {
+      showToast(err.message || 'Não foi possível obter a localização GPS.', 'warning', true);
+    } finally {
+      btn.disabled = false;
+      btn.innerHTML = prevHtml;
+    }
+  };
+
+  updateFreteSummary(pickerInstance.getState());
+}
+
+function updateFreteSummary(state) {
+  if (!state) return;
+  const q = calculateFreightQuote(BENFICA_ORIGIN.lat, BENFICA_ORIGIN.lng, state.destino.lat, state.destino.lng);
+  document.getElementById('freteDist').textContent = `${q.distancia_km} km`;
+  document.getElementById('freteEta').textContent = `~${q.tempo_estimado_min} min`;
+  document.getElementById('freteValor').textContent = formatMoney(q.valor_frete);
+}
+
+document.getElementById('btnSolicitarFrete').onclick = async () => {
+  if (!currentUser) {
+    showToast('Faça login para solicitar um frete.', 'warning');
+    setTimeout(() => { location.href = 'login.html'; }, 800);
+    return;
+  }
+  const state = pickerInstance.getState();
+  const q = calculateFreightQuote(BENFICA_ORIGIN.lat, BENFICA_ORIGIN.lng, state.destino.lat, state.destino.lng);
+  const codigo = generateTrackingCode('FRT');
+  const autoApprove = Boolean(systemConfig.auto_aprovar_pedidos);
+  const destinoNome = document.getElementById('destinoEndereco').value.trim() || state.destino.endereco;
+
+  const payload = {
+    codigo_rastreio: codigo,
+    cliente_id: currentUser.id,
+    tipo_veiculo: 'moto',
+    origem_endereco: BENFICA_ORIGIN.endereco,
+    origem_lat: BENFICA_ORIGIN.lat,
+    origem_lng: BENFICA_ORIGIN.lng,
+    destino_endereco: destinoNome,
+    destino_lat: state.destino.lat,
+    destino_lng: state.destino.lng,
+    entregador_lat: BENFICA_ORIGIN.lat,
+    entregador_lng: BENFICA_ORIGIN.lng,
+    distancia_km: q.distancia_km,
+    tempo_estimado_min: q.tempo_estimado_min,
+    valor_frete: q.valor_frete,
+    status: autoApprove ? 'procurando_entregador' : 'aguardando_aprovacao',
+    aprovado_admin: autoApprove
+  };
+
+  const { data, error } = await safeInsert('fretes', payload, payload);
+  if (error) {
+    showToast('Erro ao registar frete. Verifique se a migração Supabase foi aplicada: ' + error.message, 'danger');
+    return;
+  }
+
+  await recordTrackingEvent({
+    codigo_rastreio: codigo,
+    tipo_referencia: 'frete',
+    referencia_id: data?.id || null,
+    status: payload.status,
+    titulo: 'Solicitação de frete registada',
+    descricao: `${BENFICA_ORIGIN.endereco} → ${destinoNome} (${q.distancia_km} km · ${formatMoney(q.valor_frete)})`,
+    latitude: BENFICA_ORIGIN.lat,
+    longitude: BENFICA_ORIGIN.lng,
+    ator_id: currentUser.id
+  });
+
+  await createNotification({
+    user_id: currentUser.id,
+    titulo: 'Frete registado',
+    mensagem: `Código ${codigo} criado. ${autoApprove ? 'Procurando entregador.' : 'Aguardando aprovação do Admin.'}`,
+    tipo: 'info',
+    link: `rastreio.html?codigo=${codigo}`
+  });
+
+  const waMsg = [
+    'Olá Admin! Nova solicitação de frete no Dumbanengue-mz:',
+    `• Destino: ${destinoNome}`,
+    `• Código: ${codigo}`,
+    `• Cliente: ${currentUser.email || currentUser.id}`
+  ].join('\n');
+  const waUrl = openAdminWhatsApp(waMsg);
+
+  showToast(
+    `Frete ${codigo} criado! Abrindo WhatsApp do Admin.`,
+    'success',
+    true,
+    { label: 'Abrir WhatsApp do Admin', href: waUrl }
+  );
+  switchMode('rastrear');
+  lookupCode(codigo);
+  loadMyOrders();
+};
+
+document.getElementById('formLookup').onsubmit = e => {
+  e.preventDefault();
+  lookupCode(document.getElementById('codigoInput').value);
+};
+
+// Boot state from query params
+if (params.get('modo') === 'frete') {
+  switchMode('frete');
+}
+if (params.get('codigo')) {
+  lookupCode(params.get('codigo'));
+}
+loadMyOrders();

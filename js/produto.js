@@ -1,16 +1,32 @@
-import { supabase } from './supabase.js';
+import { supabase, ASSETS, formatMoney, escapeHtml, showToast } from './supabase.js';
 
 const params = new URLSearchParams(location.search);
 const produtoId = params.get('produto');
 const root = document.getElementById('conteudoProduto');
+const CART_KEY = 'dumbanengue_cart_v1';
 
 function getCart() {
-  try { return JSON.parse(localStorage.getItem('dumbanengue_cart_v1') || '[]'); } catch { return []; }
+  try { return JSON.parse(localStorage.getItem(CART_KEY) || '[]'); } catch { return []; }
 }
 
 function saveCart(cart) {
-  localStorage.setItem('dumbanengue_cart_v1', JSON.stringify(cart));
+  localStorage.setItem(CART_KEY, JSON.stringify(cart));
+  updateCartCount(true);
 }
+
+function updateCartCount(animate = false) {
+  const count = getCart().reduce((s, i) => s + (Number(i.quantidade) || 1), 0);
+  const el = document.getElementById('cartCount');
+  if (el) {
+    el.textContent = String(count);
+    if (animate) {
+      el.classList.remove('cart-bump');
+      void el.offsetWidth;
+      el.classList.add('cart-bump');
+    }
+  }
+}
+updateCartCount();
 
 function addToCart(item) {
   const cart = getCart();
@@ -24,57 +40,85 @@ function addToCart(item) {
       tipo: 'produto',
       nome: item.nome,
       preco: Number(item.preco || 0),
-      foto: item.fotos?.[0] || '',
+      foto: item.fotos?.[0] || ASSETS.productFallback,
       vendedor_id: item.vendedor_id,
       loja_id: item.loja_id || null,
+      loja_nome: item.loja?.nome || null,
+      origem_lat: item.loja?.latitude || null,
+      origem_lng: item.loja?.longitude || null,
+      origem_endereco: item.loja?.endereco || null,
       quantidade: 1,
       entrega: item.tipo_entrega || 'imediata'
     });
   }
   saveCart(cart);
-  alert('Produto adicionado ao carrinho.');
+  showToast(`${item.nome} adicionado ao carrinho!`, 'success', true);
 }
 
 if (!produtoId) {
   root.innerHTML = '<div class="alert alert-warning">Produto não encontrado.</div>';
-  throw new Error('Produto inválido');
-}
-
+} else {
 const { data: produto, error } = await supabase
   .from('produtos')
-  .select('*, profiles:vendedor_id(id,nome), loja:loja_id(id,nome)')
+  .select('*, profiles:vendedor_id(id,nome), loja:loja_id(id,nome,endereco,latitude,longitude)')
   .eq('id', Number(produtoId))
   .single();
 
 if (error || !produto) {
   root.innerHTML = '<div class="alert alert-warning">Produto não encontrado.</div>';
 } else {
-  const fotos = Array.isArray(produto.fotos) ? produto.fotos : (typeof produto.fotos === 'string' ? (JSON.parse(produto.fotos || '[]') || []) : []);
-  const main = fotos[0] || 'https://via.placeholder.com/800x450?text=Sem+foto';
+  let fotos = [];
+  if (Array.isArray(produto.fotos)) fotos = produto.fotos;
+  else if (typeof produto.fotos === 'string') {
+    try { fotos = JSON.parse(produto.fotos || '[]') || []; } catch { fotos = []; }
+  }
+
+  const main = fotos[0] || ASSETS.productFallback;
   const lojaHtml = produto.loja
-    ? `<p class="text-muted mb-2">Loja: <a href="loja.html?loja=${produto.loja.id}">${produto.loja.nome}</a></p>`
-    : '<p class="text-muted mb-2">Loja: Produto independente</p>';
+    ? `<a href="loja.html?loja=${produto.loja.id}" class="text-decoration-none fw-semibold text-primary">${escapeHtml(produto.loja.nome)}</a>`
+    : '<span>Produto independente</span>';
 
   root.innerHTML = `
-    <div class="row g-3">
-      <div class="col-md-7">
-        <div class="mb-3 text-center">
-          <img id="imgMain" src="${main}" style="width:100%;height:auto;max-height:70vh;object-fit:contain;border-radius:8px" />
+    <div class="row g-4 align-items-start tab-animate">
+      <div class="col-lg-7">
+        <div class="card border-0 shadow-sm overflow-hidden" style="border: 1px solid var(--border-hairline) !important; border-radius: var(--radius-lg);">
+          <div style="aspect-ratio:4/3;background:var(--surface-alt);display:flex;align-items:center;justify-content:center;overflow:hidden;">
+            <img id="imgMain" src="${escapeHtml(main)}" alt="${escapeHtml(produto.nome)}" referrerpolicy="no-referrer" onerror="this.onerror=null;this.src='${ASSETS.productFallback}'" style="width:100%;height:100%;object-fit:cover;" />
+          </div>
         </div>
-        <div id="thumbs" class="d-flex gap-2"></div>
+        <div id="thumbs" class="d-flex gap-2 mt-3 flex-wrap"></div>
       </div>
-      <div class="col-md-5">
-        <h3>${produto.nome}</h3>
-        ${lojaHtml}
-        <p class="text-muted mb-2">Vendedor: ${produto.profiles?.nome || 'Vendedor'}</p>
-        <h4 class="text-success">${Number(produto.preco || 0).toLocaleString('pt-AO')} mzn</h4>
-        <p class="small mb-3">${produto.descricao || 'Sem descrição.'}</p>
-        <div class="mb-3">
-          <span class="badge bg-primary">${produto.tipo_entrega || 'imediata'}</span>
-        </div>
-        <div class="d-grid gap-2">
-          <button id="btnAddCarrinho" class="btn btn-success"><i class="bi bi-cart-plus"></i> Adicionar ao carrinho</button>
-          <a href="index.html" class="btn btn-outline-secondary">Voltar ao feed</a>
+
+      <div class="col-lg-5">
+        <div class="card border-0 shadow-sm p-4" style="border: 1px solid var(--border-hairline) !important; border-radius: var(--radius-lg);">
+          <div class="meta-line mb-2">
+            <span>Produto</span>
+            <span class="meta-sep">·</span>
+            <span>${escapeHtml(produto.tipo_entrega || 'Entrega imediata')}</span>
+          </div>
+          <h2 class="h3 fw-bold mb-2">${escapeHtml(produto.nome)}</h2>
+          <div class="meta-line mb-3">
+            <span>Loja: ${lojaHtml}</span>
+            <span class="meta-sep">·</span>
+            <span>Vendedor: ${escapeHtml(produto.profiles?.nome || 'Vendedor')}</span>
+          </div>
+
+          <div class="fs-3 fw-bold text-primary tabular-nums mb-3">${formatMoney(produto.preco)}</div>
+          <p class="text-muted mb-4" style="line-height:1.65;">${escapeHtml(produto.descricao || 'Sem descrição detalhada.')}</p>
+
+          <div class="p-3 rounded-3 mb-4 small" style="background: var(--surface-alt); border: 1px solid var(--border-hairline);">
+            <div class="fw-semibold mb-1"><i class="bi bi-shield-check text-primary me-1"></i>Compra Verificada &amp; Rastreio GPS</div>
+            <div class="text-muted">Após o pedido, o Admin aprova antes do envio ao vendedor. Pode adicionar frete Yango ao vivo no carrinho.</div>
+          </div>
+
+          <div class="d-grid gap-2">
+            <button id="btnAddCarrinho" class="btn btn-primary py-2">
+              <i class="bi bi-cart-plus me-1"></i>Adicionar ao carrinho
+            </button>
+            <a href="carrinho.html" class="btn btn-outline-primary">
+              <i class="bi bi-truck me-1"></i>Ir para Carrinho &amp; Frete
+            </a>
+          </div>
         </div>
       </div>
     </div>
@@ -83,24 +127,18 @@ if (error || !produto) {
   const thumbs = document.getElementById('thumbs');
   fotos.forEach((url) => {
     const d = document.createElement('div');
-    d.style.width = '72px';
-    d.style.height = '72px';
-    d.className = 'border rounded';
-    d.innerHTML = `<img src="${url}" style="width:100%;height:100%;object-fit:cover;border-radius:6px;cursor:pointer">`;
+    d.style.width = '76px';
+    d.style.height = '76px';
+    d.className = 'rounded-3 overflow-hidden border';
+    d.innerHTML = `<img src="${escapeHtml(url)}" referrerpolicy="no-referrer" style="width:100%;height:100%;object-fit:cover;cursor:pointer">`;
     const img = d.querySelector('img');
-    if (img) {
-      img.onclick = () => document.getElementById('imgMain').src = url;
-    }
+    if (img) img.onclick = () => { document.getElementById('imgMain').src = url; };
     thumbs.appendChild(d);
   });
 
   document.getElementById('btnAddCarrinho').onclick = () => addToCart({
-    id: produto.id,
-    nome: produto.nome,
-    preco: produto.preco,
-    fotos,
-    vendedor_id: produto.vendedor_id,
-    loja_id: produto.loja_id,
-    tipo_entrega: produto.tipo_entrega
+    ...produto,
+    fotos
   });
+}
 }

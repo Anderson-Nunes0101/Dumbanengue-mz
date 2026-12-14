@@ -5,37 +5,98 @@ const SUPABASE_ANON_KEY = 'sb_publishable_S2X6DJBBgFsnWDBCzelxbg_n5loN3az';
 
 export const supabase = createClient(SUPABASE_URL, SUPABASE_ANON_KEY);
 
-
-export const WHATSAPP_ADMIN = '258841905479'; // sem + e sem espaços
+export const WHATSAPP_ADMIN = '258841905479';
 export const PRECO_SUBSCRICAO = '75mt / mês';
 
+export const ASSETS = {
+  hero: 'src/assets/images/hero_marketplace_mz_1797281960617.jpg',
+  storeBanner: 'src/assets/images/store_banner_default_1797281960869.jpg',
+  productFallback: 'src/assets/images/fallback_product_cover_1797281958934.jpg',
+  serviceFallback: 'src/assets/images/fallback_service_cover_1797281959214.jpg'
+};
+
+export const MAPUTO_CENTER = { lat: -25.9692, lng: 32.5732 };
+export const BENFICA_ORIGIN = {
+  lat: -25.88795,
+  lng: 32.5653,
+  endereco: 'Benfica — George Dimitrov, Maputo'
+};
+export const FREIGHT_RATE_PER_KM = 15;
+export const FREIGHT_MIN_PRICE = 75;
+
+export const DEFAULT_SYSTEM_CONFIG = {
+  taxa_plataforma_percent: 10,
+  taxa_servico_mzn: 30,
+  preco_subscricao_mzn: 75,
+  preco_loja_mzn: 100,
+  auto_aprovar_pedidos: false,
+  auto_expirar_subscricoes: true,
+  frete_moto_base: 75,
+  frete_moto_km: 15,
+  frete_txopela_base: 75,
+  frete_txopela_km: 15,
+  frete_carrinha_base: 75,
+  frete_carrinha_km: 15
+};
+
+const LOCAL_TRACKING_KEY = 'dumbanengue_tracking_cache_v1';
+const LOCAL_CONFIG_KEY = 'dumbanengue_config_cache_v1';
+const LOCAL_NOTIF_KEY = 'dumbanengue_notif_cache_v1';
+
+export function escapeHtml(value) {
+  return String(value ?? '')
+    .replace(/&/g, '&amp;')
+    .replace(/</g, '&lt;')
+    .replace(/>/g, '&gt;')
+    .replace(/"/g, '&quot;')
+    .replace(/'/g, '&#39;');
+}
+
+export function formatMoney(value) {
+  return `${Number(value || 0).toLocaleString('pt-AO', {
+    minimumFractionDigits: 0,
+    maximumFractionDigits: 2
+  })} mzn`;
+}
+
+export function formatDate(value) {
+  if (!value) return '—';
+  const d = new Date(value);
+  return Number.isNaN(d.getTime())
+    ? '—'
+    : d.toLocaleString('pt-AO', { dateStyle: 'short', timeStyle: 'short' });
+}
+
+export function generateTrackingCode(prefix = 'DMB') {
+  const chars = 'ABCDEFGHJKLMNPQRSTUVWXYZ23456789';
+  let rand = '';
+  for (let i = 0; i < 6; i++) {
+    rand += chars[Math.floor(Math.random() * chars.length)];
+  }
+  return `${prefix}-${rand}`;
+}
+
 export function announceText(text) {
-  if (!text || !('speechSynthesis' in window)) return;
+  if (!text || typeof window === 'undefined' || !('speechSynthesis' in window)) return;
   const synth = window.speechSynthesis;
 
   const speakNow = () => {
     const voices = synth.getVoices() || [];
-
-    // Prefer a Portuguese voice and try to pick a female-sounding one when available
     let voice = voices.find(v => v.lang && v.lang.toLowerCase().startsWith('pt') && /female|woman|feminine/i.test(v.name));
     if (!voice) voice = voices.find(v => v.lang && v.lang.toLowerCase().startsWith('pt'));
-    if (!voice) voice = voices.find(v => /female|woman|feminine/i.test(v.name));
     if (!voice) voice = voices[0] || null;
 
     const utterance = new SpeechSynthesisUtterance(text);
-    utterance.lang = (voice && voice.lang) ? voice.lang : 'pt-PT';
+    utterance.lang = voice?.lang || 'pt-PT';
     if (voice) utterance.voice = voice;
-
-    // Voz mais suave: reduzir velocidade, pitch ligeiramente abaixo do neutro e volume reduzido
-    utterance.rate = 0.78; // mais lenta e pausada
-    utterance.pitch = 0.95; // tom ligeiramente mais suave
-    utterance.volume = 0.8; // reduzir volume para som mais delicado
+    utterance.rate = 0.85;
+    utterance.pitch = 0.96;
+    utterance.volume = 0.75;
 
     synth.cancel();
     synth.speak(utterance);
   };
 
-  // Em alguns navegadores as vozes são carregadas assincronamente
   const voices = synth.getVoices();
   if (!voices || voices.length === 0) {
     synth.onvoiceschanged = () => speakNow();
@@ -44,13 +105,464 @@ export function announceText(text) {
   }
 }
 
-// Tornar alert() falado automaticamente — ao importar este módulo a substituição é aplicada
+export function buildAppUrl(relativePath = '') {
+  try {
+    const base = `${location.origin}${location.pathname.replace(/\/[^/]*$/, '/')}`;
+    return `${base}${String(relativePath || '').replace(/^\//, '')}`;
+  } catch {
+    return relativePath;
+  }
+}
+
+export function buildWhatsAppAdminUrl(message) {
+  return `https://wa.me/${WHATSAPP_ADMIN}?text=${encodeURIComponent(String(message || ''))}`;
+}
+
+export function openAdminWhatsApp(message, { autoOpen = true } = {}) {
+  const url = buildWhatsAppAdminUrl(message);
+  if (autoOpen && typeof document !== 'undefined') {
+    try {
+      const a = document.createElement('a');
+      a.href = url;
+      a.target = '_blank';
+      a.rel = 'noopener noreferrer';
+      a.style.display = 'none';
+      document.body.appendChild(a);
+      a.click();
+      a.remove();
+    } catch { /* fallback to clickable toast link */ }
+  }
+  return url;
+}
+
+export function showToast(message, type = 'success', speak = false, action = null) {
+  let stack = document.getElementById('globalToastStack');
+  if (!stack) {
+    stack = document.createElement('div');
+    stack.id = 'globalToastStack';
+    stack.className = 'toast-stack';
+    document.body.appendChild(stack);
+  }
+
+  const icons = {
+    success: 'bi-check-circle-fill',
+    danger: 'bi-exclamation-triangle-fill',
+    warning: 'bi-exclamation-circle-fill',
+    info: 'bi-info-circle-fill'
+  };
+
+  const actionHtml = action?.href
+    ? `<div class="mt-2"><a href="${escapeHtml(action.href)}" target="_blank" rel="noopener noreferrer" class="btn btn-sm btn-success"><i class="bi bi-whatsapp me-1"></i>${escapeHtml(action.label || 'Abrir WhatsApp')}</a></div>`
+    : '';
+
+  const toast = document.createElement('div');
+  toast.className = `toast-modern toast-${type}`;
+  toast.innerHTML = `
+    <i class="bi ${icons[type] || icons.info} fs-5"></i>
+    <div class="flex-grow-1">
+      <div>${escapeHtml(message)}</div>
+      ${actionHtml}
+    </div>
+    <button type="button" class="btn-close btn-close-sm ms-2" aria-label="Fechar"></button>
+  `;
+  toast.querySelector('.btn-close').onclick = () => toast.remove();
+  stack.appendChild(toast);
+
+  if (speak) {
+    try { announceText(String(message)); } catch { /* ignore */ }
+  }
+
+  setTimeout(() => {
+    toast.style.opacity = '0';
+    toast.style.transform = 'translateY(-6px)';
+    setTimeout(() => toast.remove(), 220);
+  }, action?.href ? 8500 : 3800);
+}
+
+// Resilient query wrapper for Supabase PromiseLike builders (which do not implement .catch())
+export async function safeQuery(queryBuilder, fallback = { data: null, count: 0, error: null }) {
+  try {
+    const res = await queryBuilder;
+    if (res?.error) {
+      return { ...fallback, error: res.error };
+    }
+    return res || fallback;
+  } catch (err) {
+    return { ...fallback, error: err };
+  }
+}
+
+// Resilient insert: tries full extended schema first, falls back cleanly if SQL migration not yet run
+export async function safeInsert(table, primaryPayload, fallbackPayload) {
+  try {
+    const res = await supabase.from(table).insert(primaryPayload).select().single();
+    if (!res.error) return res;
+    const msg = String(res.error.message || '').toLowerCase();
+    if (fallbackPayload && (msg.includes('column') || msg.includes('schema cache') || res.error.code === 'PGRST204' || res.error.code === '42703')) {
+      return await supabase.from(table).insert(fallbackPayload).select().single();
+    }
+    return res;
+  } catch (err) {
+    if (fallbackPayload) {
+      try {
+        return await supabase.from(table).insert(fallbackPayload).select().single();
+      } catch (e2) {
+        return { data: null, error: e2 };
+      }
+    }
+    return { data: null, error: err };
+  }
+}
+
+export async function safeUpdate(table, id, primaryPayload, fallbackPayloads) {
+  const candidates = [primaryPayload];
+  if (Array.isArray(fallbackPayloads)) {
+    candidates.push(...fallbackPayloads.filter(Boolean));
+  } else if (fallbackPayloads) {
+    candidates.push(fallbackPayloads);
+  }
+
+  let lastError = null;
+  for (const payload of candidates) {
+    try {
+      const res = await supabase.from(table).update(payload).eq('id', id).select();
+      if (!res.error) {
+        if (Array.isArray(res.data) && res.data.length === 0) {
+          return {
+            data: [],
+            error: {
+              code: 'RLS_ZERO_ROWS',
+              message: `Sem permissão para atualizar "${table}" (RLS bloqueou ou registo inexistente). Execute supabase_migration.sql no Supabase.`
+            }
+          };
+        }
+        return res;
+      }
+      lastError = res.error;
+    } catch (err) {
+      lastError = err;
+    }
+  }
+  return { data: null, error: lastError };
+}
+
+export async function getSystemConfig() {
+  try {
+    const { data, error } = await supabase.from('configuracoes_sistema').select('*').eq('id', 1).maybeSingle();
+    if (!error && data) {
+      const merged = { ...DEFAULT_SYSTEM_CONFIG, ...data };
+      localStorage.setItem(LOCAL_CONFIG_KEY, JSON.stringify(merged));
+      return merged;
+    }
+  } catch { /* fallback to cache */ }
+  try {
+    const cached = JSON.parse(localStorage.getItem(LOCAL_CONFIG_KEY) || 'null');
+    if (cached) return { ...DEFAULT_SYSTEM_CONFIG, ...cached };
+  } catch { /* ignore */ }
+  return { ...DEFAULT_SYSTEM_CONFIG };
+}
+
+export async function saveSystemConfig(updates) {
+  const next = { ...DEFAULT_SYSTEM_CONFIG, ...updates, id: 1, atualizado_em: new Date().toISOString() };
+  localStorage.setItem(LOCAL_CONFIG_KEY, JSON.stringify(next));
+  try {
+    const { error } = await supabase.from('configuracoes_sistema').upsert(next);
+    return { error };
+  } catch (err) {
+    return { error: err };
+  }
+}
+
+// Automation: Auto-expire subscriptions & stores when expiration date passes
+export async function checkAndAutoExpireProfile(perfil) {
+  if (!perfil) return { perfil, expiredItems: [] };
+  const now = Date.now();
+  const updates = {};
+  const expiredItems = [];
+
+  if (perfil.subscricao_ativa && perfil.subscricao_expira_em) {
+    const exp = new Date(perfil.subscricao_expira_em).getTime();
+    if (!Number.isNaN(exp) && exp < now) {
+      updates.subscricao_ativa = false;
+      expiredItems.push('Subscrição de Vendedor');
+    }
+  }
+
+  if (perfil.loja_subscricao_ativa && perfil.loja_subscricao_expira_em) {
+    const exp = new Date(perfil.loja_subscricao_expira_em).getTime();
+    if (!Number.isNaN(exp) && exp < now) {
+      updates.loja_subscricao_ativa = false;
+      expiredItems.push('Subscrição de Loja');
+    }
+  }
+
+  if (Object.keys(updates).length > 0) {
+    await supabase.from('profiles').update(updates).eq('id', perfil.id);
+    Object.assign(perfil, updates);
+    await createNotification({
+      user_id: perfil.id,
+      titulo: 'Subscrição expirada automaticamente',
+      mensagem: `Expirou: ${expiredItems.join(' e ')}. Renove no seu Dashboard para continuar ativo.`,
+      tipo: 'warning',
+      link: 'dashboard.html?tab=subscricao'
+    });
+  }
+
+  return { perfil, expiredItems };
+}
+
+function readLocalCache(key) {
+  try { return JSON.parse(localStorage.getItem(key) || '[]'); } catch { return []; }
+}
+
+function writeLocalCache(key, arr) {
+  try { localStorage.setItem(key, JSON.stringify(arr.slice(0, 200))); } catch { /* ignore */ }
+}
+
+export async function recordTrackingEvent({
+  codigo_rastreio,
+  tipo_referencia,
+  referencia_id = null,
+  status,
+  titulo,
+  descricao = '',
+  latitude = null,
+  longitude = null,
+  ator_id = null
+}) {
+  if (!codigo_rastreio) return;
+  const safeRefId = referencia_id !== null && referencia_id !== undefined && !Number.isNaN(referencia_id)
+    ? String(referencia_id)
+    : null;
+  const event = {
+    codigo_rastreio,
+    tipo_referencia,
+    referencia_id: safeRefId,
+    status,
+    titulo,
+    descricao,
+    latitude,
+    longitude,
+    ator_id,
+    criado_em: new Date().toISOString()
+  };
+
+  const cached = readLocalCache(LOCAL_TRACKING_KEY);
+  cached.unshift(event);
+  writeLocalCache(LOCAL_TRACKING_KEY, cached);
+
+  try {
+    const { error } = await supabase.from('rastreio_eventos').insert(event);
+    if (error && safeRefId !== null) {
+      await supabase.from('rastreio_eventos').insert({ ...event, referencia_id: null });
+    }
+  } catch { /* graceful fallback */ }
+}
+
+export async function getTrackingEvents(codigo_rastreio) {
+  let remote = [];
+  try {
+    const { data, error } = await supabase
+      .from('rastreio_eventos')
+      .select('*')
+      .eq('codigo_rastreio', codigo_rastreio)
+      .order('criado_em', { ascending: false });
+    if (!error && Array.isArray(data)) remote = data;
+  } catch { /* ignore */ }
+
+  const local = readLocalCache(LOCAL_TRACKING_KEY).filter(e => e.codigo_rastreio === codigo_rastreio);
+  const seen = new Set(remote.map(e => `${e.status}|${e.titulo}|${(e.criado_em || '').slice(0, 16)}`));
+  const merged = [...remote];
+  local.forEach(e => {
+    const sig = `${e.status}|${e.titulo}|${(e.criado_em || '').slice(0, 16)}`;
+    if (!seen.has(sig)) merged.push(e);
+  });
+  merged.sort((a, b) => new Date(b.criado_em) - new Date(a.criado_em));
+  return merged;
+}
+
+export async function createNotification({ user_id, titulo, mensagem, tipo = 'info', link = null }) {
+  if (!user_id) return;
+  const payload = {
+    user_id,
+    titulo,
+    mensagem,
+    tipo,
+    link,
+    lida: false,
+    criado_em: new Date().toISOString()
+  };
+  const cache = readLocalCache(LOCAL_NOTIF_KEY);
+  cache.unshift({ ...payload, id: `local-${Date.now()}` });
+  writeLocalCache(LOCAL_NOTIF_KEY, cache);
+  try {
+    await supabase.from('notificacoes').insert(payload);
+  } catch { /* ignore */ }
+}
+
+export async function getUserNotifications(userId) {
+  try {
+    const { data, error } = await supabase
+      .from('notificacoes')
+      .select('*')
+      .eq('user_id', userId)
+      .order('criado_em', { ascending: false })
+      .limit(20);
+    if (!error && data) return data;
+  } catch { /* ignore */ }
+  return readLocalCache(LOCAL_NOTIF_KEY).filter(n => n.user_id === userId);
+}
+
+// Distance (Haversine) + urban route multiplier (1.28x) + Yango-like dynamic pricing
+export function haversineKm(lat1, lng1, lat2, lng2) {
+  const R = 6371;
+  const toRad = deg => (deg * Math.PI) / 180;
+  const dLat = toRad(lat2 - lat1);
+  const dLng = toRad(lng2 - lng1);
+  const a =
+    Math.sin(dLat / 2) ** 2 +
+    Math.cos(toRad(lat1)) * Math.cos(toRad(lat2)) * Math.sin(dLng / 2) ** 2;
+  return R * (2 * Math.atan2(Math.sqrt(a), Math.sqrt(1 - a)));
+}
+
+export function calculateFreightQuote(lat1, lng1, lat2, lng2) {
+  const straightKm = haversineKm(Number(lat1), Number(lng1), Number(lat2), Number(lng2));
+  const roadKm = Math.max(0.5, Number((straightKm * 1.28).toFixed(2)));
+  const calculado = Math.round(roadKm * FREIGHT_RATE_PER_KM);
+  const valor = Math.max(FREIGHT_MIN_PRICE, calculado);
+  const etaMin = Math.max(8, Math.round((roadKm / 28) * 60) + 5);
+
+  return {
+    tipo_veiculo: 'moto',
+    label: 'Entrega Padrão',
+    desc: `Benfica (George Dimitrov) até ao destino · ${FREIGHT_RATE_PER_KM} mzn/km (mín. ${FREIGHT_MIN_PRICE} mzn)`,
+    distancia_km: roadKm,
+    tempo_estimado_min: etaMin,
+    valor_frete: valor,
+    preco_km: FREIGHT_RATE_PER_KM,
+    minimo: FREIGHT_MIN_PRICE
+  };
+}
+
+// Approval gates: Sellers ONLY see orders/requests after Admin approves!
+export const APPROVED_PURCHASE_STATUSES = ['aprovado', 'aprovada', 'aceita', 'em_preparacao', 'em_transito', 'entregue', 'concluida'];
+export const APPROVED_SERVICE_STATUSES = ['aprovado_admin', 'aprovado', 'aprovada', 'aceita', 'em_andamento', 'concluida'];
+
+export function isPurchaseVisibleToSeller(compra) {
+  if (!compra) return false;
+  if (compra.aprovado_admin === true) return true;
+  return APPROVED_PURCHASE_STATUSES.includes(String(compra.status || '').toLowerCase());
+}
+
+export function isServiceVisibleToSeller(solicitacao) {
+  if (!solicitacao) return false;
+  if (solicitacao.aprovado_admin === true) return true;
+  return APPROVED_SERVICE_STATUSES.includes(String(solicitacao.status || '').toLowerCase());
+}
+
+export function getStatusMeta(status) {
+  const s = String(status || 'pendente').toLowerCase();
+  const map = {
+    pendente: { label: 'Aguardando aprovação do Admin', cls: 'warning', icon: 'bi-hourglass-split', step: 0 },
+    aguardando_aprovacao: { label: 'Aguardando aprovação do Admin', cls: 'warning', icon: 'bi-hourglass-split', step: 0 },
+    aprovado: { label: 'Aprovado pelo Admin', cls: 'info', icon: 'bi-shield-check', step: 1 },
+    aprovado_admin: { label: 'Aprovado pelo Admin', cls: 'info', icon: 'bi-shield-check', step: 1 },
+    aceita: { label: 'Aceite pelo Vendedor', cls: 'info', icon: 'bi-check2-circle', step: 2 },
+    aceite: { label: 'Aceite pelo Vendedor', cls: 'info', icon: 'bi-check2-circle', step: 2 },
+    em_preparacao: { label: 'Em preparação', cls: 'info', icon: 'bi-box-seam', step: 2 },
+    procurando_entregador: { label: 'Procurando entregador', cls: 'info', icon: 'bi-broadcast', step: 2 },
+    a_caminho_recolha: { label: 'Entregador a caminho da loja', cls: 'info', icon: 'bi-bicycle', step: 2 },
+    recolhido: { label: 'Recolhido na loja', cls: 'info', icon: 'bi-bag-check', step: 3 },
+    em_transito: { label: 'Em trânsito (ao vivo)', cls: 'info', icon: 'bi-truck', step: 3 },
+    em_andamento: { label: 'Em execução / A caminho', cls: 'info', icon: 'bi-tools', step: 3 },
+    chegou_destino: { label: 'Chegou ao destino', cls: 'success', icon: 'bi-geo-alt-fill', step: 3 },
+    entregue: { label: 'Entregue', cls: 'success', icon: 'bi-check-circle-fill', step: 4 },
+    concluida: { label: 'Concluído', cls: 'success', icon: 'bi-check-circle-fill', step: 4 },
+    aprovada: { label: 'Aprovada', cls: 'success', icon: 'bi-check-circle-fill', step: 4 },
+    recusada: { label: 'Recusada', cls: 'danger', icon: 'bi-x-circle-fill', step: -1 },
+    recusado: { label: 'Recusado', cls: 'danger', icon: 'bi-x-circle-fill', step: -1 },
+    cancelado: { label: 'Cancelado', cls: 'danger', icon: 'bi-x-circle-fill', step: -1 }
+  };
+  return map[s] || { label: status || 'Pendente', cls: 'neutral', icon: 'bi-dot', step: 0 };
+}
+
+export async function getUserLocation() {
+  const tryGeo = options =>
+    new Promise((resolve, reject) => {
+      if (!('geolocation' in navigator)) {
+        reject({ code: 0, message: 'Geolocalização não suportada neste navegador.' });
+        return;
+      }
+      navigator.geolocation.getCurrentPosition(resolve, reject, options);
+    });
+
+  let lastErr = null;
+  if ('geolocation' in navigator) {
+    try {
+      const pos = await tryGeo({ enableHighAccuracy: true, timeout: 7000, maximumAge: 60000 });
+      return {
+        lat: Number(pos.coords.latitude.toFixed(6)),
+        lng: Number(pos.coords.longitude.toFixed(6)),
+        approximate: false
+      };
+    } catch (err) {
+      lastErr = err;
+      // If high-accuracy GPS timed out or failed on desktop/Wi-Fi, retry network accuracy
+      if (err && err.code !== 1) {
+        try {
+          const pos2 = await tryGeo({ enableHighAccuracy: false, timeout: 8000, maximumAge: 300000 });
+          return {
+            lat: Number(pos2.coords.latitude.toFixed(6)),
+            lng: Number(pos2.coords.longitude.toFixed(6)),
+            approximate: false
+          };
+        } catch (err2) {
+          lastErr = err2;
+        }
+      }
+    }
+  }
+
+  // Fallback to approximate IP location if user is in Mozambique
+  try {
+    const ctrl = new AbortController();
+    const timer = setTimeout(() => ctrl.abort(), 3500);
+    const res = await fetch('https://ipwho.is/', { signal: ctrl.signal });
+    clearTimeout(timer);
+    if (res.ok) {
+      const data = await res.json();
+      if (data?.success && data.country_code === 'MZ' && data.latitude && data.longitude) {
+        return {
+          lat: Number(Number(data.latitude).toFixed(6)),
+          lng: Number(Number(data.longitude).toFixed(6)),
+          approximate: true,
+          label: data.city ? `${data.city} (aprox.)` : 'Localização aproximada'
+        };
+      }
+    }
+  } catch { /* ignore IP lookup failures */ }
+
+  const msg = String(lastErr?.message || '');
+  if (!('geolocation' in navigator)) {
+    throw new Error('Geolocalização não disponível neste navegador. Clique diretamente no mapa.');
+  }
+  if (/permissions? policy/i.test(msg)) {
+    throw new Error('GPS bloqueado pela pré-visualização (iframe). Abra o site numa nova aba ou clique diretamente no mapa.');
+  }
+  if (lastErr?.code === 1) {
+    throw new Error('Permissão de localização bloqueada no navegador. Permita o GPS no cadeado da barra de endereços ou clique no mapa.');
+  }
+  if (lastErr?.code === 3) {
+    throw new Error('Tempo esgotado ao procurar sinal GPS. Tente novamente ou clique no mapa.');
+  }
+  throw new Error('Sinal GPS indisponível neste dispositivo. Selecione a zona ou clique no mapa.');
+}
+
+// Keep native alert spoken politely for any legacy paths
 try {
   const _nativeAlert = window.alert.bind(window);
   window.alert = function (msg) {
-    try { announceText(String(msg)); } catch (e) { /* ignore */ }
+    try { announceText(String(msg)); } catch { /* ignore */ }
     return _nativeAlert(msg);
   };
-} catch (err) {
-  // ambientes sem window ou sem permissões serão ignorados
-}
+} catch { /* ignore */ }

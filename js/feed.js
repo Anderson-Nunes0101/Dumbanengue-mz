@@ -1,32 +1,49 @@
-import { supabase, WHATSAPP_ADMIN, announceText } from './supabase.js';
+import {
+  supabase,
+  WHATSAPP_ADMIN,
+  ASSETS,
+  announceText,
+  showToast,
+  formatMoney,
+  escapeHtml,
+  generateTrackingCode,
+  safeInsert,
+  recordTrackingEvent,
+  createNotification,
+  getSystemConfig,
+  openAdminWhatsApp
+} from './supabase.js';
 
 let user = null;
 let vendedorAtual = null;
-let feedState = { page: 0, limit: 9, loading: false, end: false, filtro: '', categoria: '', type: 'todos', targetServiceId: null };
+let feedState = { page: 0, limit: 9, loading: false, end: false, filtro: '', categoria: '', type: 'todos' };
 let observer = null;
-const servicesCache = {};
+let systemConfig = await getSystemConfig();
 const CART_KEY = 'dumbanengue_cart_v1';
 
 function getCart() {
-  try {
-    return JSON.parse(localStorage.getItem(CART_KEY) || '[]');
-  } catch {
-    return [];
-  }
+  try { return JSON.parse(localStorage.getItem(CART_KEY) || '[]'); } catch { return []; }
 }
 
 function saveCart(cart) {
   localStorage.setItem(CART_KEY, JSON.stringify(cart));
-  updateCartCount();
+  updateCartCount(true);
 }
 
-function updateCartCount() {
+function updateCartCount(animate = false) {
   const count = getCart().reduce((sum, item) => sum + (Number(item.quantidade) || 1), 0);
   const badge = document.getElementById('cartCount');
-  if (badge) badge.textContent = String(count);
+  if (badge) {
+    badge.textContent = String(count);
+    if (animate) {
+      badge.classList.remove('cart-bump');
+      void badge.offsetWidth;
+      badge.classList.add('cart-bump');
+    }
+  }
 }
 
-function debounce(fn, wait = 300){
+function debounce(fn, wait = 280) {
   let t;
   return (...args) => { clearTimeout(t); t = setTimeout(() => fn(...args), wait); };
 }
@@ -35,123 +52,146 @@ const suggestionsEl = () => document.getElementById('searchSuggestions');
 
 const { data: { session } } = await supabase.auth.getSession();
 user = session?.user || null;
-renderNav();
-showRulesModal();
-renderTypeFilters();
 
-function renderNav(){
+window.addEventListener('scroll', () => {
+  const nav = document.getElementById('topNavbar');
+  if (nav) nav.classList.toggle('scrolled', window.scrollY > 10);
+});
+
+renderNav();
+renderTypeFilters();
+loadStoresShowcase();
+
+function renderNav() {
   const el = document.getElementById('navAuth');
-  if(user){
+  if (user) {
     el.innerHTML = `
-      <a href="dashboard.html" class="btn btn-light"><i class="bi bi-speedometer2"></i> Dashboard</a>
-      <a href="carrinho.html" class="btn btn-warning position-relative"><i class="bi bi-cart3"></i> Carrinho <span id="cartCount" class="badge text-bg-dark">0</span></a>
-      <button class="btn btn-outline-light" id="btnSair"><i class="bi bi-box-arrow-right"></i></button>`;
+      <a href="rastreio.html" class="btn btn-outline-secondary btn-sm d-md-none"><i class="bi bi-geo-alt"></i></a>
+      <a href="dashboard.html" class="btn btn-outline-primary btn-sm"><i class="bi bi-speedometer2 me-1"></i>Dashboard</a>
+      <a href="carrinho.html" class="btn btn-primary btn-sm position-relative">
+        <i class="bi bi-cart3 me-1"></i>Carrinho
+        <span id="cartCount" class="ms-1 tabular-nums">0</span>
+      </a>
+      <button class="btn btn-outline-secondary btn-sm" id="btnSair" title="Sair"><i class="bi bi-box-arrow-right"></i></button>`;
     document.getElementById('btnSair').onclick = async () => {
       await supabase.auth.signOut();
       location.reload();
     };
   } else {
     el.innerHTML = `
-      <a href="login.html" class="btn btn-light">Entrar</a>
-      <a href="cadastro.html" class="btn btn-warning">Cadastrar</a>
-      <a href="carrinho.html" class="btn btn-warning position-relative"><i class="bi bi-cart3"></i> Carrinho <span id="cartCount" class="badge text-bg-dark">0</span></a>`;
+      <a href="login.html" class="btn btn-outline-primary btn-sm">Entrar</a>
+      <a href="cadastro.html" class="btn btn-primary btn-sm">Cadastrar</a>
+      <a href="carrinho.html" class="btn btn-outline-secondary btn-sm">
+        <i class="bi bi-cart3 me-1"></i><span id="cartCount" class="tabular-nums">0</span>
+      </a>`;
   }
   updateCartCount();
 }
 
-function renderTypeFilters(){
+const btnAbrirRegras = document.getElementById('btnAbrirRegras');
+if (btnAbrirRegras) {
+  btnAbrirRegras.onclick = () => {
+    const modal = new bootstrap.Modal('#modalRegras');
+    modal.show();
+  };
+}
+
+function renderTypeFilters() {
   const el = document.getElementById('tipoFilters');
-  if(!el) return;
+  if (!el) return;
   const buttons = [
     { value: 'todos', label: 'Todos' },
     { value: 'servicos', label: 'Serviços' },
     { value: 'produtos', label: 'Produtos' }
   ];
   el.innerHTML = buttons.map(button => `
-    <button type="button" class="btn btn-sm ${button.value === 'todos' ? 'btn-primary' : 'btn-outline-primary'} filterType" data-type="${button.value}">${button.label}</button>
+    <button type="button" class="segmented-btn ${button.value === 'todos' ? 'active' : ''}" data-type="${button.value}">${button.label}</button>
   `).join('');
 
-  el.querySelectorAll('.filterType').forEach(btn => {
+  el.querySelectorAll('.segmented-btn').forEach(btn => {
     btn.onclick = () => {
       feedState.type = btn.dataset.type;
-      feedState.page = 0; feedState.end = false;
+      feedState.page = 0;
+      feedState.end = false;
       document.getElementById('feed').innerHTML = '';
-      el.querySelectorAll('.filterType').forEach(item => item.classList.toggle('btn-primary', item.dataset.type === feedState.type));
-      el.querySelectorAll('.filterType').forEach(item => item.classList.toggle('btn-outline-primary', item.dataset.type !== feedState.type));
+      el.querySelectorAll('.segmented-btn').forEach(item => item.classList.toggle('active', item.dataset.type === feedState.type));
       loadNextPage();
     };
   });
 }
 
-function showRulesModal(){
-  const key = 'dumbanengue-regras-ok';
-  if(localStorage.getItem(key) === '1') return;
-  const modalEl = document.getElementById('modalRegras');
-  if(!modalEl) return;
-  const modal = new bootstrap.Modal(modalEl);
-  const okBtn = document.getElementById('btnOkRegras');
-  okBtn.onclick = () => {
-    localStorage.setItem(key, '1');
-    modal.hide();
-    announceText('Regras do mundo do serviço, ok');
-  };
-  modal.show();
-}
+async function loadStoresShowcase() {
+  const wrap = document.getElementById('lojasShowcase');
+  if (!wrap) return;
+  try {
+    const { data: lojas } = await supabase
+      .from('lojas')
+      .select('id, nome, tipo, descricao, cor_tema, endereco, status, profiles:vendedor_id(nome)')
+      .eq('status', 'aprovada')
+      .order('criado_em', { ascending: false })
+      .limit(6);
 
-function renderSkeleton(count = 6){
-  const feed = document.getElementById('feed');
-  for(let i = 0; i < count; i++){
-    feed.insertAdjacentHTML('beforeend', `
-      <div class="col-md-6 col-lg-4">
-        <div class="card h-100 shadow-sm placeholder-glow">
-          <div class="placeholder-img"></div>
-          <div class="card-body">
-            <h5 class="placeholder col-6"></h5>
-            <p class="placeholder col-7"></p>
-          </div>
-        </div>
-      </div>
-    `);
+    if (!lojas || !lojas.length) {
+      wrap.innerHTML = '<div class="col-12"><div class="small text-muted">Ainda não existem lojas aprovadas em destaque.</div></div>';
+      return;
+    }
+
+    wrap.innerHTML = lojas.map((loja, i) => {
+      const initial = (loja.nome || 'L').trim().charAt(0).toUpperCase();
+      const color = loja.cor_tema || '#0f766e';
+      return `
+        <div class="col-md-6 col-lg-4 reveal-card" style="animation-delay:${i * 55}ms">
+          <a href="loja.html?loja=${loja.id}" class="store-showcase-card">
+            <div class="store-monogram" style="background:${escapeHtml(color)};width:50px;height:50px;font-size:1.2rem;border-radius:12px;">
+              ${escapeHtml(initial)}
+            </div>
+            <div class="flex-grow-1 min-w-0">
+              <div class="fw-bold text-truncate">${escapeHtml(loja.nome)}</div>
+              <div class="meta-line">
+                <span>${escapeHtml(loja.tipo || 'Loja')}</span>
+                <span class="meta-sep">·</span>
+                <span class="text-truncate">${escapeHtml(loja.endereco || loja.profiles?.nome || 'Moçambique')}</span>
+              </div>
+            </div>
+            <i class="bi bi-arrow-right text-muted"></i>
+          </a>
+        </div>`;
+    }).join('');
+  } catch (err) {
+    console.warn('Erro ao carregar lojas em destaque:', err);
   }
 }
 
-function setLoadingState(loading){
+function setLoadingState(loading) {
   const el = document.getElementById('feedLoading');
-  if(el){
-    el.classList.toggle('d-none', !loading);
-    el.innerHTML = '<span class="loading-spinner me-2"></span>Carregando produtos e serviços...';
-  }
+  if (el) el.classList.toggle('d-none', !loading);
 }
 
-function getItemPhoto(item){
-  let foto = 'https://via.placeholder.com/400x220?text=Sem+foto';
+function getItemPhoto(item) {
+  const fallback = item.tipo === 'produto' ? ASSETS.productFallback : ASSETS.serviceFallback;
   const f = item.fotos;
-  try{
-    if(Array.isArray(f) && f.length){
-      if(typeof f[0] === 'string') foto = f[0];
-      else if(f[0] && (f[0].publicUrl || f[0].url)) foto = f[0].publicUrl || f[0].url;
-    } else if(typeof f === 'string' && f.trim()){
-      try{
+  try {
+    if (Array.isArray(f) && f.length) {
+      if (typeof f[0] === 'string' && f[0].trim()) return f[0];
+      if (f[0] && (f[0].publicUrl || f[0].url)) return f[0].publicUrl || f[0].url;
+    } else if (typeof f === 'string' && f.trim()) {
+      try {
         const parsed = JSON.parse(f);
-        if(Array.isArray(parsed) && parsed[0]) foto = parsed[0];
-        else if(typeof parsed === 'string') foto = parsed;
-      }catch(err){
-        if(f.startsWith('http')) foto = f;
+        if (Array.isArray(parsed) && parsed[0]) return parsed[0];
+        if (typeof parsed === 'string' && parsed.trim()) return parsed;
+      } catch {
+        if (f.startsWith('http')) return f;
       }
     }
-  }catch(err){ console.warn('Erro ao processar campo fotos:', err, f); }
-  return foto;
+  } catch { /* ignore */ }
+  return fallback;
 }
 
-function formatPrice(value){
-  return Number(value || 0).toLocaleString('pt-AO', { minimumFractionDigits: 0, maximumFractionDigits: 2 }) + ' mzn';
-}
-
-function addToCart(item){
+function addToCart(item) {
   const cart = getCart();
   const key = `${item.tipo}:${item.id}`;
   const existing = cart.find(i => `${i.tipo}:${i.id}` === key);
-  if(existing){
+  if (existing) {
     existing.quantidade += 1;
   } else {
     cart.push({
@@ -162,85 +202,99 @@ function addToCart(item){
       foto: getItemPhoto(item),
       vendedor_id: item.vendedor_id || item.profiles?.id,
       loja_id: item.loja_id || null,
+      loja_nome: item.loja?.nome || null,
+      origem_lat: item.loja?.latitude || null,
+      origem_lng: item.loja?.longitude || null,
+      origem_endereco: item.loja?.endereco || null,
       entrega: item.tipo_entrega || 'imediata',
       quantidade: 1,
       categoria_id: item.categoria_id || null
     });
   }
   saveCart(cart);
-  alert('Produto adicionado ao carrinho.');
+  showToast(`${item.nome || item.titulo} adicionado ao carrinho.`, 'success', true);
 }
 
-function renderFeedCard(item){
+function renderFeedCard(item, index) {
   const foto = getItemPhoto(item);
+  const fallback = item.tipo === 'produto' ? ASSETS.productFallback : ASSETS.serviceFallback;
   const isProduto = item.tipo === 'produto';
-  const label = isProduto ? `Produto • ${item.tipo_entrega || 'imediata'}` : 'Serviço';
-  const preco = isProduto ? formatPrice(item.preco) : (item.preco ? `${Number(item.preco).toLocaleString('pt-AO')} mzn` : 'A combinar');
-  const actionButton = isProduto
-    ? `<button class="btn btn-success btn-sm mt-2 addCartBtn" data-id="${item.id}" data-tipo="produto" data-nome="${item.nome}"><i class="bi bi-cart-plus"></i> Adicionar ao carrinho</button>`
-    : `<button class="btn btn-success btn-sm mt-2 btnSolicitar" data-id="${item.id}" data-titulo="${item.titulo}"><i class="bi bi-whatsapp"></i> Solicitar Serviço</button>`;
+  const detailUrl = isProduto ? `produto.html?produto=${item.id}` : `servico.html?servico=${item.id}`;
+  const preco = isProduto
+    ? formatMoney(item.preco)
+    : (item.preco ? formatMoney(item.preco) : 'A combinar');
 
-  const lojaNome = isProduto && item.loja?.nome ? `<div class="small text-muted mb-1"><i class="bi bi-shop"></i> ${item.loja.nome}</div>` : isProduto ? '<div class="small text-muted mb-1"><i class="bi bi-shop"></i> Produto independente</div>' : '';
+  const metaParts = [
+    isProduto ? `Produto` : 'Serviço',
+    isProduto ? (item.tipo_entrega || 'Imediata') : (item.endereco || 'Local'),
+    isProduto && item.loja?.nome ? item.loja.nome : (item.profiles?.nome || 'Vendedor')
+  ];
+
+  const actionButton = isProduto
+    ? `<button class="btn btn-primary btn-sm addCartBtn" data-id="${item.id}"><i class="bi bi-cart-plus me-1"></i>Adicionar</button>`
+    : `<button class="btn btn-outline-primary btn-sm btnSolicitar" data-id="${item.id}" data-titulo="${escapeHtml(item.titulo)}"><i class="bi bi-send me-1"></i>Solicitar</button>`;
 
   return `
-    <div class="col-md-6 col-lg-4 pop-in" data-id="${item.id}" data-type="${item.tipo}">
-      <div class="card h-100 shadow-sm service-card">
-        <a href="${isProduto ? `produto.html?produto=${item.id}` : `servico.html?servico=${item.id}`}"><img src="${foto}" loading="lazy" data-servico="${item.id}" class="card-img-top img-fade" style="height:200px;object-fit:cover" onload="this.classList.add('loaded')" onerror="this.src='https://via.placeholder.com/400x220?text=Sem+foto'"></a>
-        <div class="card-body d-flex flex-column">
-          <span class="small text-primary fw-semibold">${label}</span>
-          <h5 class="card-title"><a href="${isProduto ? `produto.html?produto=${item.id}` : `servico.html?servico=${item.id}`}" class="text-decoration-none text-dark">${item.nome || item.titulo}</a></h5>
-          <p class="small text-muted mb-1"><i class="bi bi-person"></i> ${item.profiles?.nome || 'Vendedor'}</p>
-          ${lojaNome}
-          <p class="card-text small flex-grow-1">${(item.descricao || '').slice(0,120)}${(item.descricao || '').length > 120 ? '...' : ''}</p>
-          <div class="d-flex justify-content-between align-items-center mt-2">
-            <strong class="text-success">${preco}</strong>
+    <div class="col-md-6 col-lg-4 reveal-card" style="animation-delay:${(index % 9) * 45}ms" data-id="${item.id}" data-type="${item.tipo}">
+      <article class="market-card">
+        <a href="${detailUrl}" class="market-card-media d-block">
+          <img src="${escapeHtml(foto)}" alt="${escapeHtml(item.nome || item.titulo)}" loading="lazy" referrerpolicy="no-referrer" onerror="this.onerror=null;this.src='${fallback}'">
+        </a>
+        <div class="market-card-body">
+          <div class="meta-line mb-1">
+            ${metaParts.map(p => `<span>${escapeHtml(p)}</span>`).join('<span class="meta-sep">·</span>')}
           </div>
-          ${actionButton}
+          <h5 class="h6 fw-bold mb-1">
+            <a href="${detailUrl}" class="text-decoration-none text-dark stretched-link-title">${escapeHtml(item.nome || item.titulo)}</a>
+          </h5>
+          <p class="small text-muted flex-grow-1 mb-3">${escapeHtml((item.descricao || '').slice(0, 105))}${(item.descricao || '').length > 105 ? '...' : ''}</p>
+          <div class="d-flex justify-content-between align-items-center pt-2 border-top gap-2">
+            <strong class="tabular-nums text-primary">${preco}</strong>
+            ${actionButton}
+          </div>
         </div>
-      </div>
+      </article>
     </div>
   `;
 }
 
-async function loadNextPage(){
-  if(feedState.loading || feedState.end) return;
+async function loadNextPage() {
+  if (feedState.loading || feedState.end) return;
   feedState.loading = true;
   setLoadingState(true);
 
   const feed = document.getElementById('feed');
   const start = feedState.page * feedState.limit;
-  renderSkeleton(3);
 
   const serviceQuery = feedState.type !== 'produtos' ? supabase
     .from('servicos')
-    .select('id, titulo, descricao, preco, fotos, latitude, longitude, endereco, categoria_id, ativo, criado_em, profiles:vendedor_id (id, nome)')
-    .order('criado_em', { ascending:false })
-    .limit(20) : Promise.resolve({ data: [] });
+    .select('id, titulo, descricao, preco, fotos, latitude, longitude, endereco, categoria_id, ativo, criado_em, vendedor_id, profiles:vendedor_id (id, nome)')
+    .order('criado_em', { ascending: false })
+    .limit(24) : Promise.resolve({ data: [] });
 
   const productQuery = feedState.type !== 'servicos' ? supabase
     .from('produtos')
-    .select('id, nome, descricao, preco, fotos, categoria_id, tipo_entrega, loja_id, ativo, criado_em, profiles:vendedor_id (id, nome), loja:loja_id (id, nome)')
-    .order('criado_em', { ascending:false })
-    .limit(20) : Promise.resolve({ data: [] });
+    .select('id, nome, descricao, preco, fotos, categoria_id, tipo_entrega, loja_id, ativo, criado_em, vendedor_id, profiles:vendedor_id (id, nome), loja:loja_id (id, nome, endereco, latitude, longitude)')
+    .order('criado_em', { ascending: false })
+    .limit(24) : Promise.resolve({ data: [] });
 
   const [{ data: services = [] }, { data: products = [] }] = await Promise.all([serviceQuery, productQuery]);
-  document.querySelectorAll('.placeholder-glow').forEach(n => n.remove());
   setLoadingState(false);
 
   let rows = [
-    ...services
+    ...(services || [])
       .filter(item => item.ativo !== false)
-      .map(item => ({ ...item, tipo: 'servico', nome: item.titulo, vendedor_id: item.vendedor_id, profiles: item.profiles })),
-    ...products
+      .map(item => ({ ...item, tipo: 'servico', nome: item.titulo })),
+    ...(products || [])
       .filter(item => item.ativo !== false)
-      .map(item => ({ ...item, tipo: 'produto', titulo: item.nome, vendedor_id: item.vendedor_id, profiles: item.profiles }))
+      .map(item => ({ ...item, tipo: 'produto', titulo: item.nome }))
   ];
 
-  if(feedState.categoria){
+  if (feedState.categoria) {
     rows = rows.filter(item => Number(item.categoria_id) === Number(feedState.categoria));
   }
 
-  if(feedState.filtro){
+  if (feedState.filtro) {
     const q = feedState.filtro.toLowerCase();
     rows = rows.filter(item => `${item.nome || item.titulo || ''} ${item.descricao || ''}`.toLowerCase().includes(q));
   }
@@ -248,35 +302,33 @@ async function loadNextPage(){
   rows.sort((a, b) => new Date(b.criado_em || 0) - new Date(a.criado_em || 0));
   const items = rows.slice(start, start + feedState.limit);
 
-  try{
-    if(!document.getElementById('filtroCategoria').dataset.loaded){
+  const statsEl = document.getElementById('feedStatsText');
+  if (statsEl) statsEl.textContent = `${rows.length} item(ns) disponíveis`;
+
+  try {
+    const sel = document.getElementById('filtroCategoria');
+    if (sel && !sel.dataset.loaded) {
       const { data: cats } = await supabase.from('categorias').select('*').order('nome');
-      const sel = document.getElementById('filtroCategoria');
-      cats?.forEach(c => sel.insertAdjacentHTML('beforeend', `<option value="${c.id}">${c.nome}</option>`));
+      cats?.forEach(c => sel.insertAdjacentHTML('beforeend', `<option value="${c.id}">${escapeHtml(c.nome)}</option>`));
       sel.dataset.loaded = '1';
     }
-  }catch(err){ console.warn('Erro ao carregar categorias:', err); }
+  } catch { /* ignore */ }
 
   if (!items.length) {
     feedState.end = true;
-    document.getElementById('vazio').classList.toggle('d-none', start < 1 ? false : true);
+    document.getElementById('vazio').classList.toggle('d-none', start > 0);
     feedState.loading = false;
     return;
   }
 
-  feed.insertAdjacentHTML('beforeend', items.map(renderFeedCard).join(''));
+  document.getElementById('vazio').classList.add('d-none');
+  feed.insertAdjacentHTML('beforeend', items.map((item, idx) => renderFeedCard(item, idx)).join(''));
 
   document.querySelectorAll('.addCartBtn').forEach(btn => {
-    btn.onclick = () => addToCart({
-      id: Number(btn.dataset.id),
-      tipo: 'produto',
-      nome: btn.dataset.nome,
-      preco: Number(rows.find(item => item.id === Number(btn.dataset.id) && item.tipo === 'produto')?.preco || 0),
-      fotos: rows.find(item => item.id === Number(btn.dataset.id) && item.tipo === 'produto')?.fotos || [],
-      vendedor_id: rows.find(item => item.id === Number(btn.dataset.id) && item.tipo === 'produto')?.vendedor_id || null,
-      categoria_id: rows.find(item => item.id === Number(btn.dataset.id) && item.tipo === 'produto')?.categoria_id || null,
-      tipo_entrega: rows.find(item => item.id === Number(btn.dataset.id) && item.tipo === 'produto')?.tipo_entrega || 'imediata'
-    });
+    btn.onclick = () => {
+      const item = rows.find(x => x.id === Number(btn.dataset.id) && x.tipo === 'produto');
+      if (item) addToCart(item);
+    };
   });
 
   document.querySelectorAll('.btnSolicitar').forEach(b => {
@@ -284,124 +336,126 @@ async function loadNextPage(){
   });
 
   feedState.page++;
-  if(rows.length <= start + items.length) feedState.end = true;
+  if (rows.length <= start + items.length) feedState.end = true;
   feedState.loading = false;
 }
 
-function setupObserver(){
+function setupObserver() {
   const sentinel = document.getElementById('feed-sentinel');
-  if(observer) observer.disconnect();
+  if (observer) observer.disconnect();
   observer = new IntersectionObserver(entries => {
-    entries.forEach(e => { if(e.isIntersecting) loadNextPage(); });
-  }, { rootMargin: '500px' });
-  if(sentinel) observer.observe(sentinel);
+    entries.forEach(e => { if (e.isIntersecting) loadNextPage(); });
+  }, { rootMargin: '450px' });
+  if (sentinel) observer.observe(sentinel);
 }
 
-async function solicitar(servicoId, titulo){
-  if(!user){
-    alert('Faça login para solicitar.');
-    location.href = 'login.html';
+async function solicitar(servicoId, titulo) {
+  if (!user) {
+    showToast('Faça login para solicitar este serviço.', 'warning');
+    setTimeout(() => { location.href = 'login.html'; }, 800);
     return;
   }
 
   const { data: existing } = await supabase
     .from('solicitacoes')
-    .select('id')
+    .select('id, codigo_rastreio')
     .eq('cliente_id', user.id)
     .eq('servico_id', servicoId)
+    .in('status', ['pendente', 'aguardando_aprovacao', 'aprovado_admin', 'aceita', 'em_andamento'])
     .limit(1)
     .maybeSingle();
 
-  if(existing){
-    alert('Você já solicitou este serviço.');
+  if (existing) {
+    showToast('Já possui uma solicitação ativa para este serviço.', 'info');
     return;
   }
 
-  const { data: serv, error } = await supabase.from('servicos').select('vendedor_id').eq('id', servicoId).single();
-  if(error || !serv){
-    alert('Serviço não foi encontrado.');
+  const { data: serv, error } = await supabase.from('servicos').select('vendedor_id, endereco, latitude, longitude').eq('id', servicoId).single();
+  if (error || !serv) {
+    showToast('Serviço não encontrado.', 'danger');
     return;
   }
 
-  const { error: insertError } = await supabase.from('solicitacoes').insert({
+  const codigo = generateTrackingCode('SRV');
+  const autoApprove = Boolean(systemConfig.auto_aprovar_pedidos);
+  const statusInicial = autoApprove ? 'aprovado_admin' : 'pendente';
+
+  const primaryPayload = {
     cliente_id: user.id,
     servico_id: servicoId,
     vendedor_id: serv.vendedor_id,
-    status: 'pendente'
+    status: statusInicial,
+    codigo_rastreio: codigo,
+    aprovado_admin: autoApprove,
+    aprovado_admin_em: autoApprove ? new Date().toISOString() : null
+  };
+
+  const fallbackPayload = {
+    cliente_id: user.id,
+    servico_id: servicoId,
+    vendedor_id: serv.vendedor_id,
+    status: statusInicial
+  };
+
+  const { data: inserted, error: insertError } = await safeInsert('solicitacoes', primaryPayload, fallbackPayload);
+  if (insertError) {
+    showToast('Erro ao registrar solicitação: ' + insertError.message, 'danger');
+    return;
+  }
+
+  await recordTrackingEvent({
+    codigo_rastreio: codigo,
+    tipo_referencia: 'servico',
+    referencia_id: inserted?.id || null,
+    status: statusInicial,
+    titulo: autoApprove ? 'Serviço aprovado automaticamente' : 'Solicitação enviada para aprovação do Admin',
+    descricao: `${titulo} · O vendedor receberá o pedido após aprovação.`,
+    ator_id: user.id
   });
 
-  if(insertError){
-    alert('Não foi possível registrar a solicitação: ' + insertError.message);
-    return;
+  await createNotification({
+    user_id: user.id,
+    titulo: 'Solicitação registada',
+    mensagem: `Pedido ${codigo} (${titulo}) criado. Acompanhe em Rastreio.`,
+    tipo: 'success',
+    link: `rastreio.html?codigo=${codigo}`
+  });
+
+  if (autoApprove) {
+    await createNotification({
+      user_id: serv.vendedor_id,
+      titulo: 'Nova solicitação aprovada',
+      mensagem: `Serviço "${titulo}" aprovado e disponível no seu Dashboard.`,
+      tipo: 'info',
+      link: 'dashboard.html?tab=solicitacoes'
+    });
   }
 
-  const link = `${location.origin}/index.html?servico=${servicoId}`;
-  const msg = encodeURIComponent(`Quero solicitar esse serviço: ${titulo}\n${link}`);
-  window.open(`https://wa.me/${WHATSAPP_ADMIN}?text=${msg}`, '_blank');
-  announceText('Solicitação enviada');
-  alert('Solicitação enviada com sucesso!');
+  const waMsg = [
+    'Olá Admin! Nova solicitação de serviço no Dumbanengue-mz:',
+    `• Serviço: ${titulo}`,
+    `• Código: ${codigo}`,
+    `• Cliente: ${user.email || user.id}`
+  ].join('\n');
+  const waUrl = openAdminWhatsApp(waMsg);
+
+  showToast(
+    `Solicitação ${codigo} registada! Encaminhando para o WhatsApp do Admin.`,
+    'success',
+    true,
+    { label: 'Abrir WhatsApp do Admin', href: waUrl }
+  );
+  setTimeout(() => {
+    location.href = `rastreio.html?codigo=${encodeURIComponent(codigo)}`;
+  }, 1500);
 }
 
-async function abrirVendedor(vendedorId, nome){
-  vendedorAtual = vendedorId;
-  document.getElementById('nomeVendedor').textContent = nome;
-
-  let avals = [];
-  try{
-    const { data } = await supabase
-      .from('avaliacoes')
-      .select('estrelas, comentario, criado_em, profiles:cliente_id(nome)')
-      .eq('vendedor_id', vendedorId)
-      .order('criado_em', { ascending:false });
-    avals = data || [];
-  }catch(err){ console.warn('Erro ao carregar avaliações:', err); }
-
-  const lista = document.getElementById('listaAvaliacoes');
-  const media = avals.length ? (avals.reduce((a,b)=>a+b.estrelas,0)/avals.length).toFixed(1) : '0';
-  document.getElementById('mediaEstrelas').innerHTML = '★'.repeat(Math.round(Number(media))) + '☆'.repeat(5 - Math.round(Number(media))) + ` <span class="text-dark fs-6">${media}/5</span>`;
-  document.getElementById('totalAval').textContent = `${avals.length} avaliação(ões)`;
-
-  lista.innerHTML = avals.length ? avals.map(a => `
-    <div class="border rounded p-2 mb-2">
-      <strong>${a.profiles?.nome || 'Anónimo'}</strong>
-      <span class="text-warning">${'★'.repeat(a.estrelas)}</span>
-      <p class="mb-0 small">${a.comentario || ''}</p>
-    </div>
-  `).join('') : '<p class="text-muted small">Sem avaliações ainda.</p>';
-
-  document.getElementById('avisoLogin').textContent = user ? '' : 'Faça login para avaliar.';
-  document.getElementById('btnEnviarAval').disabled = !user;
-  const btnDeleteAval = document.getElementById('btnDeleteAval');
-  if (btnDeleteAval) {
-    btnDeleteAval.style.display = 'none';
-  }
-
-  if(user){
-    const { data: review } = await supabase
-      .from('avaliacoes')
-      .select('id')
-      .eq('vendedor_id', vendedorId)
-      .eq('cliente_id', user.id)
-      .maybeSingle();
-    if(review && btnDeleteAval){
-      btnDeleteAval.style.display = 'inline-block';
-      btnDeleteAval.onclick = async () => {
-        await supabase.from('avaliacoes').delete().eq('id', review.id);
-        bootstrap.Modal.getInstance(document.getElementById('modalVendedor')).hide();
-        alert('Comentário eliminado.');
-      };
-    }
-  }
-
-  new bootstrap.Modal('#modalVendedor').show();
-}
-
+// Review modal handler
 document.getElementById('btnEnviarAval').onclick = async () => {
-  if(!user){
-    alert('Faça login para avaliar.');
+  if (!user) {
+    showToast('Faça login para avaliar.', 'warning');
     return;
   }
-
   const estrelas = +document.getElementById('estrelasInput').value;
   const comentario = document.getElementById('comentarioInput').value.trim();
 
@@ -412,13 +466,12 @@ document.getElementById('btnEnviarAval').onclick = async () => {
     .eq('vendedor_id', vendedorAtual)
     .maybeSingle();
 
-  if(existing){
-    alert('Você só pode avaliar um vendedor uma vez.');
+  if (existing) {
+    showToast('Você só pode avaliar um vendedor uma vez.', 'warning');
     return;
   }
 
   const { data: s } = await supabase.from('servicos').select('id').eq('vendedor_id', vendedorAtual).limit(1).maybeSingle();
-
   const { error } = await supabase.from('avaliacoes').insert({
     vendedor_id: vendedorAtual,
     cliente_id: user.id,
@@ -427,72 +480,79 @@ document.getElementById('btnEnviarAval').onclick = async () => {
     comentario
   });
 
-  if(error){
-    alert('Já avaliou ou erro: ' + error.message);
+  if (error) {
+    showToast('Erro ao enviar avaliação: ' + error.message, 'danger');
     return;
   }
 
-  alert('Avaliação enviada!');
-  announceText('Avaliação enviada');
-  bootstrap.Modal.getInstance(document.getElementById('modalVendedor')).hide();
-}
+  showToast('Avaliação enviada!', 'success', true);
+  bootstrap.Modal.getInstance(document.getElementById('modalVendedor'))?.hide();
+};
 
 document.getElementById('formPesquisa').onsubmit = e => {
   e.preventDefault();
   feedState.filtro = document.getElementById('pesquisa').value;
-  feedState.page = 0; feedState.end = false; document.getElementById('feed').innerHTML = '';
+  feedState.page = 0;
+  feedState.end = false;
+  document.getElementById('feed').innerHTML = '';
   loadNextPage();
 };
 
 document.getElementById('filtroCategoria').onchange = e => {
   feedState.categoria = e.target.value;
-  feedState.page = 0; feedState.end = false; document.getElementById('feed').innerHTML = '';
+  feedState.page = 0;
+  feedState.end = false;
+  document.getElementById('feed').innerHTML = '';
   loadNextPage();
 };
 
-async function fetchSuggestions(q){
+async function fetchSuggestions(q) {
   const sugEl = suggestionsEl();
-  if(!q || !q.trim()){ sugEl.style.display = 'none'; return; }
-  try{
-    const qEsc = q.replace(/%/g,'%25').replace(/_/g,'%5F');
-    const orQuery = `titulo.ilike.%${qEsc}%,descricao.ilike.%${qEsc}%`;
+  if (!q || !q.trim()) { sugEl.style.display = 'none'; return; }
+  try {
+    const qEsc = q.replace(/%/g, '%25').replace(/_/g, '%5F');
     const [servicosRes, produtosRes] = await Promise.all([
-      supabase.from('servicos').select('id,titulo,descricao,ativo').or(orQuery).order('criado_em', { ascending:false }).limit(6),
-      supabase.from('produtos').select('id,nome,descricao,ativo').or(`nome.ilike.%${qEsc}%,descricao.ilike.%${qEsc}%`).order('criado_em', { ascending:false }).limit(6)
+      supabase.from('servicos').select('id,titulo,descricao,ativo').or(`titulo.ilike.%${qEsc}%,descricao.ilike.%${qEsc}%`).order('criado_em', { ascending: false }).limit(5),
+      supabase.from('produtos').select('id,nome,descricao,ativo').or(`nome.ilike.%${qEsc}%,descricao.ilike.%${qEsc}%`).order('criado_em', { ascending: false }).limit(5)
     ]);
 
-    const servicosFiltrados = (servicosRes.data || []).filter(item => item.ativo !== false);
-    const produtosFiltrados = (produtosRes.data || []).filter(item => item.ativo !== false);
     const data = [
-      ...servicosFiltrados.map(item => ({ id: item.id, titulo: item.titulo, descricao: item.descricao, tipo: 'servico' })),
-      ...produtosFiltrados.map(item => ({ id: item.id, titulo: item.nome, descricao: item.descricao, tipo: 'produto' }))
+      ...(servicosRes.data || []).filter(i => i.ativo !== false).map(i => ({ id: i.id, titulo: i.titulo, descricao: i.descricao, tipo: 'servico' })),
+      ...(produtosRes.data || []).filter(i => i.ativo !== false).map(i => ({ id: i.id, titulo: i.nome, descricao: i.descricao, tipo: 'produto' }))
     ];
-    sugEl.innerHTML = data.map(s => `<a class="list-group-item list-group-item-action" data-id="${s.id}" data-tipo="${s.tipo}">${s.titulo} <small class="text-muted d-block">${s.descricao?.slice(0,70) || ''}</small></a>`).join('');
+    sugEl.innerHTML = data.map(s => `<a class="list-group-item list-group-item-action" data-title="${escapeHtml(s.titulo)}">${escapeHtml(s.titulo)} <small class="text-muted d-block">${escapeHtml((s.descricao || '').slice(0, 65))}</small></a>`).join('');
     sugEl.style.display = data.length ? 'block' : 'none';
-    sugEl.querySelectorAll('.list-group-item').forEach(a => a.onclick = () => {
-      document.getElementById('pesquisa').value = a.textContent.trim();
-      sugEl.style.display = 'none';
-      feedState.filtro = document.getElementById('pesquisa').value;
-      feedState.page = 0; feedState.end = false; document.getElementById('feed').innerHTML = '';
-      loadNextPage();
+    sugEl.querySelectorAll('.list-group-item').forEach(a => {
+      a.onclick = () => {
+        document.getElementById('pesquisa').value = a.dataset.title;
+        sugEl.style.display = 'none';
+        feedState.filtro = a.dataset.title;
+        feedState.page = 0;
+        feedState.end = false;
+        document.getElementById('feed').innerHTML = '';
+        loadNextPage();
+      };
     });
-  }catch(err){ console.warn('Sugestões exception', err); }
+  } catch { /* ignore */ }
 }
 
 const debouncedSuggestions = debounce(q => {
   fetchSuggestions(q);
   feedState.filtro = q;
-  feedState.page = 0; feedState.end = false; document.getElementById('feed').innerHTML = '';
+  feedState.page = 0;
+  feedState.end = false;
+  document.getElementById('feed').innerHTML = '';
   loadNextPage();
-}, 300);
+}, 280);
 
-const searchInput = document.getElementById('pesquisa');
-searchInput.addEventListener('input', e => {
+document.getElementById('pesquisa').addEventListener('input', e => {
   const v = e.target.value;
-  if(!v){
-    document.getElementById('searchSuggestions').style.display='none';
+  if (!v) {
+    suggestionsEl().style.display = 'none';
     feedState.filtro = '';
-    feedState.page = 0; feedState.end = false; document.getElementById('feed').innerHTML = '';
+    feedState.page = 0;
+    feedState.end = false;
+    document.getElementById('feed').innerHTML = '';
     loadNextPage();
     return;
   }
@@ -501,23 +561,13 @@ searchInput.addEventListener('input', e => {
 
 document.addEventListener('click', e => {
   const s = suggestionsEl();
-  if(!s) return;
-  if(!document.getElementById('formPesquisa').contains(e.target)) s.style.display = 'none';
+  if (!s) return;
+  if (!document.getElementById('formPesquisa').contains(e.target)) s.style.display = 'none';
 });
-
-document.addEventListener('keydown', e => { if(e.key === 'Escape') { const s = suggestionsEl(); if(s) s.style.display='none'; } });
 
 const sentinelEl = document.createElement('div');
 sentinelEl.id = 'feed-sentinel';
 document.body.appendChild(sentinelEl);
 
-const params = new URLSearchParams(location.search);
-if(params.get('servico')){
-  feedState.filtro = '';
-  feedState.targetServiceId = params.get('servico');
-  setTimeout(() => { feedState.page = 0; feedState.end = false; document.getElementById('feed').innerHTML = ''; loadNextPage(); }, 300);
-  setTimeout(() => { setupObserver(); }, 800);
-} else {
-  loadNextPage();
-  setupObserver();
-}
+loadNextPage();
+setupObserver();

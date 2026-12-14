@@ -1,103 +1,86 @@
-import { supabase, WHATSAPP_ADMIN, PRECO_SUBSCRICAO, announceText } from './supabase.js';
+import {
+  supabase,
+  WHATSAPP_ADMIN,
+  PRECO_SUBSCRICAO,
+  announceText,
+  showToast,
+  formatMoney,
+  formatDate,
+  escapeHtml,
+  checkAndAutoExpireProfile,
+  getUserNotifications,
+  createNotification,
+  recordTrackingEvent,
+  isPurchaseVisibleToSeller,
+  isServiceVisibleToSeller,
+  getStatusMeta,
+  getSystemConfig,
+  safeQuery,
+  safeUpdate,
+  openAdminWhatsApp,
+  getUserLocation
+} from './supabase.js';
+import { startCourierGpsBroadcast, stopCourierGpsBroadcast } from './frete.js';
 
 let user = null;
 let perfil = null;
-
-const { data: { session } } = await supabase.auth.getSession();
-if (!session) {
-  location.href = 'login.html';
-}
-user = session.user;
+let systemConfig = await getSystemConfig();
+let broadcastingFreightId = null;
 
 async function carregarPerfil() {
   const { data: p, error } = await supabase.from('profiles').select('*').eq('id', user.id).maybeSingle();
   if (error || !p) {
-    alert('Não foi possível carregar o perfil.');
+    showToast('Não foi possível carregar o perfil.', 'danger');
     await supabase.auth.signOut();
-    location.href = 'login.html';
-    return;
+    location.replace('login.html');
+    return false;
   }
   perfil = p;
 
+  if (perfil.role === 'admin') {
+    // Allow admin quick link if they visit dashboard
+    const nav = document.querySelector('.site-nav-links');
+    if (nav && !nav.querySelector('[href="admin.html"]')) {
+      nav.insertAdjacentHTML('beforeend', '<a href="admin.html" class="site-nav-link fw-bold text-primary">Painel Admin</a>');
+    }
+  }
+
+  // Automatic invite code generation
   if (!perfil.convite_codigo) {
     const code = `DUM-${Math.random().toString(36).slice(2, 8).toUpperCase()}`;
     await supabase.from('profiles').update({ convite_codigo: code }).eq('id', user.id);
     perfil.convite_codigo = code;
   }
+
+  // Automatic expiration check
+  if (systemConfig.auto_expirar_subscricoes !== false) {
+    const { expiredItems } = await checkAndAutoExpireProfile(perfil);
+    if (expiredItems.length) {
+      showToast(`Atenção: ${expiredItems.join(' e ')} expirou automaticamente.`, 'warning');
+    }
+  }
+
+  await refreshNotifBadge();
+  return true;
 }
 
-await carregarPerfil();
-
-function formatDate(value) {
-  if (!value) return '—';
-  const d = new Date(value);
-  return Number.isNaN(d.getTime()) ? '—' : d.toLocaleString('pt-AO', { dateStyle: 'short', timeStyle: 'short' });
+async function refreshNotifBadge() {
+  const list = await getUserNotifications(user.id);
+  const unread = list.filter(n => !n.lida).length;
+  const el = document.getElementById('notifCount');
+  if (el) el.textContent = unread > 0 ? String(unread) : '0';
 }
 
 function statusBadge(status = 'pendente') {
-  const normalized = (status || 'pendente').toLowerCase();
-  const map = {
-    pendente: 'warning',
-    aceita: 'info',
-    aceito: 'info',
-    aceite: 'info',
-    aprovado: 'success',
-    aprovada: 'success',
-    concluida: 'success',
-    concluido: 'success',
-    recusada: 'danger',
-    recusado: 'danger'
-  };
-  const color = map[normalized] || 'secondary';
-  return `<span class="badge bg-${color}">${status || 'pendente'}</span>`;
-}
-
-function normalizeId(value) {
-  if (value === null || value === undefined) return null;
-  const id = String(value).trim();
-  return id ? id : null;
-}
-
-function showToast(msg, tipo = 'success') {
-  const existing = document.querySelector('.flash');
-  if (existing) existing.remove();
-  const el = document.createElement('div');
-  el.className = `flash alert alert-${tipo === 'danger' ? 'danger' : 'success'} shadow-sm`;
-  el.textContent = msg;
-  document.body.appendChild(el);
-  setTimeout(() => el.remove(), 2500);
-  try { announceText(String(msg)); } catch (e) { /* ignore speech errors */ }
-}
-
-function normalizeStatusLabel(status) {
-  const value = String(status || 'pendente').trim().toLowerCase();
-  if (value === 'aceita' || value === 'aceite' || value === 'aceito') return 'aceite';
-  if (value === 'recusada' || value === 'recusado') return 'recusado';
-  if (value === 'concluida' || value === 'concluido') return 'concluido';
-  return 'pendente';
-}
-
-function statusClass(status = 'pendente') {
-  const value = String(status || 'pendente').trim().toLowerCase();
-  if (['aprovado', 'aprovada', 'aceita', 'aceite', 'aceito', 'concluida', 'concluido'].includes(value)) return 'success';
-  if (['pendente'].includes(value)) return 'warning';
-  if (['recusada', 'recusado'].includes(value)) return 'danger';
-  return 'info';
-}
-
-function formatDateTime(value) {
-  if (!value) return { data: '—', hora: '—' };
-  const d = new Date(value);
-  if (Number.isNaN(d.getTime())) return { data: '—', hora: '—' };
-  return {
-    data: d.toLocaleDateString('pt-AO', { day: '2-digit', month: '2-digit', year: 'numeric' }),
-    hora: d.toLocaleTimeString('pt-AO', { hour: '2-digit', minute: '2-digit' })
-  };
+  const meta = getStatusMeta(status);
+  return `<span class="status-label ${meta.cls}"><i class="bi ${meta.icon}"></i>${escapeHtml(meta.label)}</span>`;
 }
 
 function render(tab) {
   const c = document.getElementById('conteudo');
+  document.querySelectorAll('#menu .dash-nav-btn').forEach(x => x.classList.toggle('active', x.dataset.tab === tab));
   if (tab === 'perfil') return tabPerfil(c);
+  if (tab === 'notificacoes') return tabNotificacoes(c);
   if (tab === 'publicar') return tabPublicar(c);
   if (tab === 'publicarProduto') return tabPublicarProduto(c);
   if (tab === 'meus') return tabMeus(c);
@@ -105,50 +88,51 @@ function render(tab) {
   if (tab === 'lojas') return tabLojas(c);
   if (tab === 'solicitacoes') return tabSolicitacoes(c);
   if (tab === 'compras') return tabCompras(c);
+  if (tab === 'fretes') return tabFretes(c);
   if (tab === 'subscricao') return tabSubscricao(c);
   if (tab === 'estatisticas') return tabEstatisticas(c);
 }
 
-document.querySelectorAll('#menu a').forEach(a => {
-  a.onclick = () => {
-    document.querySelectorAll('#menu a').forEach(x => x.classList.remove('active'));
-    a.classList.add('active');
-    render(a.dataset.tab);
-  };
-});
 
-document.getElementById('btnSair').onclick = async () => {
-  await supabase.auth.signOut();
-  location.href = 'login.html';
-};
 
 function tabPerfil(c) {
   const expiracao = perfil.subscricao_expira_em ? formatDate(perfil.subscricao_expira_em) : 'Sem prazo';
   const lojaExp = perfil.loja_subscricao_expira_em ? formatDate(perfil.loja_subscricao_expira_em) : 'Sem prazo';
   c.innerHTML = `
-    <div class="card shadow-sm border-0">
-      <div class="card-body">
-        <h5>Meu Perfil</h5>
-        <div class="row g-3">
+    <div class="card border-0 shadow-sm tab-animate" style="border: 1px solid var(--border-hairline) !important;">
+      <div class="card-body p-4">
+        <div class="d-flex justify-content-between align-items-center flex-wrap gap-2 mb-3">
+          <h5 class="mb-0">Meu Perfil</h5>
+          <span class="status-label info">${escapeHtml(perfil.role)}</span>
+        </div>
+        <div class="row g-4">
           <div class="col-md-6">
-            <p><strong>Nome:</strong> ${perfil.nome || '—'}</p>
-            <p><strong>Email:</strong> ${perfil.email || '—'}</p>
-            <p><strong>Telefone:</strong> ${perfil.numero || '—'}</p>
-            <p><strong>Tipo:</strong> <span class="badge bg-info text-dark">${perfil.role}</span></p>
+            <div class="mb-2"><small class="text-muted d-block">Nome</small><strong>${escapeHtml(perfil.nome || '—')}</strong></div>
+            <div class="mb-2"><small class="text-muted d-block">Email</small><strong>${escapeHtml(perfil.email || '—')}</strong></div>
+            <div class="mb-2"><small class="text-muted d-block">Telefone</small><strong class="tabular-nums">${escapeHtml(perfil.numero || '—')}</strong></div>
           </div>
           <div class="col-md-6">
-            <p><strong>Subscrição:</strong> ${perfil.subscricao_ativa ? '<span class="badge bg-success">Ativa</span>' : '<span class="badge bg-secondary">Inativa</span>'}</p>
-            <p><strong>Expira em:</strong> ${expiracao}</p>
-            <p><strong>Loja:</strong> ${perfil.loja_subscricao_ativa ? '<span class="badge bg-success">Ativa</span>' : '<span class="badge bg-secondary">Inativa</span>'}</p>
-            <p><strong>Loja expira em:</strong> ${lojaExp}</p>
-            <p><strong>Código de convite:</strong> <code id="conviteCodigo">${perfil.convite_codigo || '—'}</code></p>
-            ${perfil.role === 'vendedor' ? `
-              <div class="d-flex gap-2 align-items-center mb-2">
-                <button class="btn btn-outline-primary btn-sm" id="btnCopiarCodigo">Copiar código</button>
-                <button class="btn btn-outline-secondary btn-sm" id="btnCopiarLink">Copiar link</button>
+            <div class="mb-2">
+              <small class="text-muted d-block">Subscrição de Vendedor</small>
+              ${perfil.subscricao_ativa ? '<span class="status-label success">Ativa</span>' : '<span class="status-label neutral">Inativa</span>'}
+              <span class="small text-muted ms-2 tabular-nums">Expira: ${expiracao}</span>
+            </div>
+            <div class="mb-2">
+              <small class="text-muted d-block">Subscrição de Loja</small>
+              ${perfil.loja_subscricao_ativa ? '<span class="status-label success">Ativa</span>' : '<span class="status-label neutral">Inativa</span>'}
+              <span class="small text-muted ms-2 tabular-nums">Expira: ${lojaExp}</span>
+            </div>
+            <div class="mt-3">
+              <small class="text-muted d-block mb-1">Código de convite</small>
+              <div class="d-flex gap-2 align-items-center flex-wrap">
+                <code class="px-2 py-1 rounded bg-light border tabular-nums">${escapeHtml(perfil.convite_codigo || '—')}</code>
+                ${perfil.role === 'vendedor' ? `
+                  <button class="btn btn-outline-primary btn-sm" id="btnCopiarCodigo">Copiar código</button>
+                  <button class="btn btn-outline-secondary btn-sm" id="btnCopiarLink">Copiar link</button>
+                ` : ''}
               </div>
-              <div class="small text-muted">Registados via seu link: <strong id="convitesCount">0</strong></div>
-            ` : ''}
+              ${perfil.role === 'vendedor' ? `<div class="small text-muted mt-1">Registados via seu convite: <strong class="tabular-nums" id="convitesCount">0</strong></div>` : ''}
+            </div>
           </div>
         </div>
       </div>
@@ -157,42 +141,56 @@ function tabPerfil(c) {
   const btnCopiar = document.getElementById('btnCopiarCodigo');
   if (btnCopiar) {
     btnCopiar.onclick = async () => {
-      if (!perfil.convite_codigo) return;
-      try {
-        await navigator.clipboard.writeText(perfil.convite_codigo);
-        showToast('Código copiado!');
-        announceText('Código copiado');
-      } catch (err) {
-        showToast('Código disponível no perfil.', 'danger');
-      }
+      await navigator.clipboard.writeText(perfil.convite_codigo);
+      showToast('Código copiado!', 'success', true);
     };
   }
 
   const btnCopiarLink = document.getElementById('btnCopiarLink');
-  const convitesCountEl = document.getElementById('convitesCount');
   if (btnCopiarLink) {
     const base = location.origin + location.pathname.replace(/\/[^/]*$/, '/');
     const inviteUrl = `${base}cadastro.html?ref=${perfil.convite_codigo}`;
     btnCopiarLink.onclick = async () => {
-      try {
-        await navigator.clipboard.writeText(inviteUrl);
-        showToast('Link copiado!');
-        announceText('Link copiado');
-      } catch (err) {
-        showToast('Não foi possível copiar o link.', 'danger');
-      }
+      await navigator.clipboard.writeText(inviteUrl);
+      showToast('Link de convite copiado!', 'success', true);
     };
+    supabase.from('profiles').select('*', { count: 'exact', head: true }).eq('convite_codigo_usado', perfil.convite_codigo)
+      .then(({ count }) => {
+        const el = document.getElementById('convitesCount');
+        if (el) el.textContent = String(count || 0);
+      });
+  }
+}
 
-    (async () => {
-      try {
-        if (perfil.convite_codigo) {
-          const { count } = await supabase.from('profiles').select('*', { count: 'exact', head: true }).eq('convite_codigo_usado', perfil.convite_codigo);
-          if (convitesCountEl) convitesCountEl.textContent = String(count || 0);
-        }
-      } catch (err) {
-        console.warn('Falha ao buscar contagem de convites', err);
-      }
-    })();
+async function tabNotificacoes(c) {
+  const list = await getUserNotifications(user.id);
+  c.innerHTML = `
+    <div class="d-flex justify-content-between align-items-center mb-3">
+      <h5 class="mb-0">Notificações</h5>
+      ${list.some(n => !n.lida) ? '<button class="btn btn-sm btn-outline-primary" id="btnMarcarLidas">Marcar todas como lidas</button>' : ''}
+    </div>
+    <div class="tab-animate">
+      ${list.length ? list.map(n => `
+        <div class="card border-0 shadow-sm mb-2" style="border: 1px solid var(--border-hairline) !important;">
+          <div class="card-body d-flex justify-content-between align-items-start gap-3">
+            <div>
+              <div class="fw-semibold">${escapeHtml(n.titulo)} ${!n.lida ? '<span class="text-primary small fw-bold">· Nova</span>' : ''}</div>
+              <div class="small text-muted">${escapeHtml(n.mensagem)}</div>
+              <div class="small text-muted tabular-nums mt-1">${formatDate(n.criado_em)}</div>
+            </div>
+            ${n.link ? `<a href="${escapeHtml(n.link)}" class="btn btn-sm btn-outline-primary">Abrir</a>` : ''}
+          </div>
+        </div>`).join('') : '<div class="alert alert-info">Nenhuma notificação no momento.</div>'}
+    </div>
+  `;
+
+  const btn = document.getElementById('btnMarcarLidas');
+  if (btn) {
+    btn.onclick = async () => {
+      await safeQuery(supabase.from('notificacoes').update({ lida: true }).eq('user_id', user.id));
+      await refreshNotifBadge();
+      tabNotificacoes(c);
+    };
   }
 }
 
@@ -201,50 +199,57 @@ async function tabPublicar(c) {
     c.innerHTML = '<div class="alert alert-warning">Apenas vendedores podem publicar serviços.</div>';
     return;
   }
-
   if (!perfil.subscricao_ativa) {
-    c.innerHTML = '<div class="alert alert-warning">Precisa de subscrição ativa. Vá a "Subscrição" para continuar.</div>';
+    c.innerHTML = '<div class="alert alert-warning">Precisa de subscrição ativa. Vá a "Subscrição" para ativar.</div>';
     return;
   }
 
   const { data: cats } = await supabase.from('categorias').select('*');
   c.innerHTML = `
-    <div class="card shadow-sm">
-      <div class="card-body">
-        <h5>Publicar Serviço</h5>
+    <div class="card border-0 shadow-sm tab-animate" style="border: 1px solid var(--border-hairline) !important;">
+      <div class="card-body p-4">
+        <h5 class="mb-3">Publicar Serviço</h5>
         <form id="formServico">
-          <input class="form-control mb-2" name="titulo" placeholder="Título" required>
-          <textarea class="form-control mb-2" name="descricao" placeholder="Descrição, preços, etc." rows="3" required></textarea>
-          <input class="form-control mb-2" name="preco" type="number" step="0.01" placeholder="Preço (mzn)">
-          <select class="form-select mb-2" name="categoria_id" required>
-            <option value="">Categoria...</option>
-            ${(cats || []).map(x => `<option value="${x.id}">${x.nome}</option>`).join('')}
-          </select>
-          <label class="form-label">Fotos (máx 5)</label>
+          <input class="form-control mb-2" name="titulo" placeholder="Título do serviço" required>
+          <textarea class="form-control mb-2" name="descricao" placeholder="Descrição detalhada, condições, horários..." rows="3" required></textarea>
+          <div class="row g-2 mb-2">
+            <div class="col-md-6"><input class="form-control" name="preco" type="number" step="0.01" placeholder="Preço (mzn)"></div>
+            <div class="col-md-6">
+              <select class="form-select" name="categoria_id" required>
+                <option value="">Categoria...</option>
+                ${(cats || []).map(x => `<option value="${x.id}">${escapeHtml(x.nome)}</option>`).join('')}
+              </select>
+            </div>
+          </div>
+          <label class="form-label small fw-semibold">Fotos (máx 5)</label>
           <input type="file" class="form-control mb-2" id="fotos" accept="image/*" multiple>
           <div id="previewContainer" class="mb-2 d-flex gap-2 flex-wrap"></div>
           <div class="progress mb-2" style="height: 8px; display: none" id="uploadProgress">
             <div class="progress-bar" role="progressbar" style="width: 0%"></div>
           </div>
-          <label class="form-label">Localização</label>
-          <input class="form-control mb-1" id="endereco" placeholder="Ex: Maputo,Marracuene">
-          <button type="button" class="btn btn-outline-secondary btn-sm mb-2" id="btnGeo">
-            <i class="bi bi-geo-alt"></i> Usar minha localização atual
-          </button>
+          <label class="form-label small fw-semibold">Localização</label>
+          <div class="input-group mb-2">
+            <input class="form-control" id="endereco" placeholder="Ex: Maputo, Marracuene">
+            <button type="button" class="btn btn-outline-primary" id="btnGeo"><i class="bi bi-crosshair me-1"></i>GPS Atual</button>
+          </div>
           <input type="hidden" id="lat"><input type="hidden" id="lng">
-          <div id="mapaPreview" class="mb-2 small text-muted"></div>
-          <button type="submit" id="btnPublicar" class="btn btn-primary w-100">Publicar</button>
+          <div id="mapaPreview" class="mb-3 small text-muted"></div>
+          <button type="submit" id="btnPublicar" class="btn btn-primary w-100">Publicar Serviço</button>
         </form>
         <div id="msgPub" class="mt-2"></div>
       </div>
     </div>`;
 
-  document.getElementById('btnGeo').onclick = () => {
-    navigator.geolocation.getCurrentPosition(pos => {
-      document.getElementById('lat').value = pos.coords.latitude;
-      document.getElementById('lng').value = pos.coords.longitude;
-      document.getElementById('mapaPreview').innerHTML = `📍 <a target="_blank" href="https://www.google.com/maps?q=${pos.coords.latitude},${pos.coords.longitude}">Ver no mapa</a>`;
-    });
+  document.getElementById('btnGeo').onclick = async () => {
+    try {
+      const loc = await getUserLocation();
+      document.getElementById('lat').value = loc.lat;
+      document.getElementById('lng').value = loc.lng;
+      document.getElementById('mapaPreview').textContent = `GPS definido: ${loc.lat.toFixed(5)}, ${loc.lng.toFixed(5)}`;
+      showToast('Localização capturada!');
+    } catch (err) {
+      showToast(err.message || 'Não foi possível obter GPS.', 'warning', true);
+    }
   };
 
   let filesSelected = [];
@@ -256,37 +261,17 @@ async function tabPublicar(c) {
     filesSelected.forEach((file, idx) => {
       const reader = new FileReader();
       const box = document.createElement('div');
-      box.className = 'border rounded p-1 d-inline-block';
+      box.className = 'border rounded p-1';
       reader.onload = ev => {
         box.innerHTML = `
-          <img src="${ev.target.result}" style="width: 100%; height: 100%; object-fit: cover; border-radius: 6px;">
-          <div class="d-flex gap-1 justify-content-center mt-1">
-            <button class="btn btn-sm btn-light btn-move" data-dir="-1" type="button">◀</button>
-            <button class="btn btn-sm btn-light btn-move" data-dir="1" type="button">▶</button>
-            <button class="btn btn-sm btn-danger btn-remove" type="button">✕</button>
-          </div>
-          <div class="mt-1 text-center small preview-badge" data-i="${idx}">Pronto</div>
+          <img src="${ev.target.result}" style="width:100%;height:76px;object-fit:cover;border-radius:6px;">
+          <button class="btn btn-sm btn-outline-danger w-100 mt-1 btn-remove" type="button">Remover</button>
         `;
-
-        const removeBtn = box.querySelector('.btn-remove');
-        const moveBtns = box.querySelectorAll('.btn-move');
-        removeBtn.onclick = () => {
+        box.querySelector('.btn-remove').onclick = () => {
           filesSelected.splice(idx, 1);
           renderPreviews();
           fotosInput.value = '';
         };
-        moveBtns.forEach(mb => {
-          mb.onclick = () => {
-            const dir = Number(mb.dataset.dir);
-            const j = idx + dir;
-            if (j < 0 || j >= filesSelected.length) return;
-            const tmp = filesSelected[idx];
-            filesSelected[idx] = filesSelected[j];
-            filesSelected[j] = tmp;
-            renderPreviews();
-            fotosInput.value = '';
-          };
-        });
       };
       reader.readAsDataURL(file);
       previewContainer.appendChild(box);
@@ -296,7 +281,7 @@ async function tabPublicar(c) {
   fotosInput.onchange = () => {
     const files = Array.from(fotosInput.files);
     if (files.length > 5) {
-      alert('Máximo 5 fotos');
+      showToast('Máximo de 5 fotos permitidas.', 'warning');
       fotosInput.value = '';
       return;
     }
@@ -308,23 +293,15 @@ async function tabPublicar(c) {
     e.preventDefault();
     const submitBtn = document.getElementById('btnPublicar');
     const form = new FormData(e.target);
-    const files = Array.from(document.getElementById('fotos').files || []);
-
-    if (files.length > 5) {
-      alert('Máximo 5 fotos');
-      return;
-    }
 
     submitBtn.disabled = true;
     submitBtn.innerHTML = '<span class="loading-spinner me-2"></span>Publicando...';
-    announceText('Publicando serviço');
 
     const urls = [];
     const progressEl = document.getElementById('uploadProgress');
     const progressBar = progressEl.querySelector('.progress-bar');
     if (filesSelected.length) {
       progressEl.style.display = 'block';
-      progressBar.style.width = '0%';
     }
 
     for (let i = 0; i < filesSelected.length; i++) {
@@ -336,13 +313,10 @@ async function tabPublicar(c) {
         const { data: urlData } = supabase.storage.from('servicos').getPublicUrl(path);
         if (urlData?.publicUrl) urls.push(urlData.publicUrl);
       }
-      const pct = Math.round(((i + 1) / filesSelected.length) * 100);
-      progressBar.style.width = pct + '%';
-      const badge = previewContainer.querySelector(`.preview-badge[data-i="${i}"]`);
-      if (badge) badge.textContent = error ? 'Erro' : 'OK';
+      progressBar.style.width = `${Math.round(((i + 1) / filesSelected.length) * 100)}%`;
     }
 
-    const { error: insertError } = await supabase.from('servicos').insert({
+    const { data: createdServ, error: insertError } = await supabase.from('servicos').insert({
       vendedor_id: user.id,
       titulo: form.get('titulo'),
       descricao: form.get('descricao'),
@@ -353,52 +327,55 @@ async function tabPublicar(c) {
       latitude: Number(document.getElementById('lat').value) || null,
       longitude: Number(document.getElementById('lng').value) || null,
       ativo: true
-    });
+    }).select().single();
 
-    const msgEl = document.getElementById('msgPub');
     if (insertError) {
       submitBtn.disabled = false;
-      submitBtn.innerHTML = 'Publicar';
-      msgEl.innerHTML = `<div class="alert alert-danger">${insertError.message}</div>`;
-      showToast('Não foi possível publicar.', 'danger');
-      announceText('Não foi possível publicar');
+      submitBtn.textContent = 'Publicar Serviço';
+      showToast(insertError.message, 'danger');
       return;
     }
 
-    msgEl.innerHTML = '<div class="alert alert-success">Publicado com sucesso!</div>';
-    showToast('Publicado com sucesso!');
-    announceText('Publicado com sucesso');
-    setTimeout(() => {
-      location.href = 'index.html';
-    }, 1200);
+    const waServUrl = openAdminWhatsApp([
+      'Olá Admin! Novo serviço publicado no Dumbanengue-mz:',
+      `• Serviço: ${form.get('titulo')}`,
+      `• Vendedor: ${perfil.email || perfil.nome}`
+    ].join('\n'));
+    showToast('Serviço publicado com sucesso!', 'success', true, { label: 'Enviar no WhatsApp', href: waServUrl });
+    render('meus');
   };
 }
 
 async function tabMeus(c) {
   const { data } = await supabase.from('servicos').select('*').eq('vendedor_id', user.id).order('criado_em', { ascending: false });
-  c.innerHTML = `<h5>Meus Serviços</h5>${(data || []).length ? (data || []).map(s => `
-    <div class="card mb-2">
-      <div class="card-body d-flex justify-content-between align-items-center">
-        <div>
-          <strong>${s.titulo}</strong><br>
-          <small class="text-muted">${(s.descricao || '').slice(0, 80)}</small>
-          <div class="mt-2"><span class="badge ${s.ativo ? 'bg-success' : 'bg-secondary'}">${s.ativo ? 'Ativo' : 'Oculto'}</span></div>
-        </div>
-        <div class="d-flex gap-2">
-          <a href="servico.html?servico=${s.id}" class="btn btn-sm btn-outline-primary">Abrir</a>
-          <button class="btn btn-sm btn-outline-danger btnDel" data-id="${s.id}">Eliminar</button>
-        </div>
-      </div>
-    </div>`).join('') : '<p class="text-muted">Nada publicado.</p>'}`;
+  c.innerHTML = `
+    <div class="d-flex justify-content-between align-items-center mb-3">
+      <h5 class="mb-0">Meus Serviços</h5>
+      <span class="small text-muted tabular-nums">${data?.length || 0} publicado(s)</span>
+    </div>
+    <div class="tab-animate">
+      ${(data || []).length ? (data || []).map(s => `
+        <div class="card border-0 shadow-sm mb-2" style="border: 1px solid var(--border-hairline) !important;">
+          <div class="card-body d-flex justify-content-between align-items-center flex-wrap gap-2">
+            <div>
+              <strong>${escapeHtml(s.titulo)}</strong>
+              <div class="small text-muted">${escapeHtml((s.descricao || '').slice(0, 80))}</div>
+              <div class="mt-2 d-flex align-items-center gap-2">
+                <span class="status-label ${s.ativo ? 'success' : 'neutral'}">${s.ativo ? 'Ativo' : 'Oculto'}</span>
+                <span class="tabular-nums small fw-semibold text-primary">${s.preco ? formatMoney(s.preco) : 'A combinar'}</span>
+              </div>
+            </div>
+            <div class="d-flex gap-2">
+              <a href="servico.html?servico=${s.id}" class="btn btn-sm btn-outline-primary">Abrir</a>
+              <button class="btn btn-sm btn-outline-danger btnDel" data-id="${s.id}">Eliminar</button>
+            </div>
+          </div>
+        </div>`).join('') : '<div class="alert alert-info">Nada publicado ainda.</div>'}
+    </div>`;
 
   document.querySelectorAll('.btnDel').forEach(b => b.onclick = async () => {
-    if (!confirm('Eliminar este serviço?')) return;
-    const id = normalizeId(b.dataset.id);
-    if (id === null) {
-      alert('Não foi possível eliminar: ID inválido.');
-      return;
-    }
-    await supabase.from('servicos').delete().eq('id', id);
+    await supabase.from('servicos').delete().eq('id', b.dataset.id);
+    showToast('Serviço eliminado.');
     tabMeus(c);
   });
 }
@@ -408,23 +385,24 @@ async function tabPublicarProduto(c) {
     c.innerHTML = '<div class="alert alert-warning">Apenas vendedores podem publicar produtos.</div>';
     return;
   }
-
   if (!perfil.subscricao_ativa) {
     c.innerHTML = '<div class="alert alert-warning">Precisa de subscrição ativa para publicar produtos.</div>';
     return;
   }
 
-  const { data: cats } = await supabase.from('categorias').select('*');
-  const { data: lojas } = await supabase.from('lojas').select('id,nome,status').eq('vendedor_id', user.id).eq('status', 'aprovada');
+  const [{ data: cats }, { data: lojas }] = await Promise.all([
+    supabase.from('categorias').select('*'),
+    supabase.from('lojas').select('id,nome,status').eq('vendedor_id', user.id).eq('status', 'aprovada')
+  ]);
 
   c.innerHTML = `
-    <div class="card shadow-sm">
-      <div class="card-body">
-        <h5>Publicar Produto</h5>
+    <div class="card border-0 shadow-sm tab-animate" style="border: 1px solid var(--border-hairline) !important;">
+      <div class="card-body p-4">
+        <h5 class="mb-3">Publicar Produto</h5>
         <form id="formProduto">
           <input class="form-control mb-2" name="nome" placeholder="Nome do produto" required>
-          <textarea class="form-control mb-2" name="descricao" rows="3" placeholder="Descrição do produto" required></textarea>
-          <div class="row g-2">
+          <textarea class="form-control mb-2" name="descricao" rows="3" placeholder="Descrição detalhada" required></textarea>
+          <div class="row g-2 mb-2">
             <div class="col-md-6"><input class="form-control" name="preco" type="number" step="0.01" placeholder="Preço (mzn)" required></div>
             <div class="col-md-6">
               <select class="form-select" name="tipo_entrega" required>
@@ -433,15 +411,21 @@ async function tabPublicarProduto(c) {
               </select>
             </div>
           </div>
-          <select class="form-select my-2" name="categoria_id" required>
-            <option value="">Categoria...</option>
-            ${(cats || []).map(x => `<option value="${x.id}">${x.nome}</option>`).join('')}
-          </select>
-          <select class="form-select mb-2" name="loja_id">
-            <option value="">Sem loja específica</option>
-            ${(lojas || []).map(x => `<option value="${x.id}">${x.nome}</option>`).join('')}
-          </select>
-          <label class="form-label">Fotos</label>
+          <div class="row g-2 mb-2">
+            <div class="col-md-6">
+              <select class="form-select" name="categoria_id" required>
+                <option value="">Categoria...</option>
+                ${(cats || []).map(x => `<option value="${x.id}">${escapeHtml(x.nome)}</option>`).join('')}
+              </select>
+            </div>
+            <div class="col-md-6">
+              <select class="form-select" name="loja_id">
+                <option value="">Sem loja específica</option>
+                ${(lojas || []).map(x => `<option value="${x.id}">${escapeHtml(x.nome)}</option>`).join('')}
+              </select>
+            </div>
+          </div>
+          <label class="form-label small fw-semibold">Fotos</label>
           <input type="file" class="form-control mb-2" id="fotosProduto" accept="image/*" multiple>
           <div id="previewProduto" class="mb-2 d-flex gap-2 flex-wrap"></div>
           <div class="progress mb-2" style="height: 8px; display: none" id="uploadProgressProduto">
@@ -449,7 +433,6 @@ async function tabPublicarProduto(c) {
           </div>
           <button type="submit" class="btn btn-primary w-100" id="btnPublicarProduto">Publicar Produto</button>
         </form>
-        <div id="msgProduto" class="mt-2"></div>
       </div>
     </div>`;
 
@@ -462,11 +445,11 @@ async function tabPublicarProduto(c) {
     filesSelected.forEach((file, idx) => {
       const reader = new FileReader();
       const box = document.createElement('div');
-      box.className = 'border rounded p-1 d-inline-block';
+      box.className = 'border rounded p-1';
       reader.onload = ev => {
         box.innerHTML = `
-          <img src="${ev.target.result}" style="width: 100%; height: 100%; object-fit: cover; border-radius: 6px;">
-          <button class="btn btn-sm btn-danger btn-remove w-100 mt-1" type="button">Remover</button>
+          <img src="${ev.target.result}" style="width:100%;height:76px;object-fit:cover;border-radius:6px;">
+          <button class="btn btn-sm btn-outline-danger w-100 mt-1 btn-remove" type="button">Remover</button>
         `;
         box.querySelector('.btn-remove').onclick = () => {
           filesSelected.splice(idx, 1);
@@ -489,15 +472,12 @@ async function tabPublicarProduto(c) {
     const form = new FormData(e.target);
     const btn = document.getElementById('btnPublicarProduto');
     btn.disabled = true;
-    btn.innerHTML = 'Publicando...';
+    btn.innerHTML = '<span class="loading-spinner me-2"></span>Publicando...';
 
     const urls = [];
     const progressEl = document.getElementById('uploadProgressProduto');
     const progressBar = progressEl.querySelector('.progress-bar');
-    if (filesSelected.length) {
-      progressEl.style.display = 'block';
-      progressBar.style.width = '0%';
-    }
+    if (filesSelected.length) progressEl.style.display = 'block';
 
     for (let i = 0; i < filesSelected.length; i++) {
       const file = filesSelected[i];
@@ -510,7 +490,7 @@ async function tabPublicarProduto(c) {
       progressBar.style.width = `${Math.round(((i + 1) / filesSelected.length) * 100)}%`;
     }
 
-    const { error } = await supabase.from('produtos').insert({
+    const { data: createdProd, error } = await supabase.from('produtos').insert({
       vendedor_id: user.id,
       loja_id: form.get('loja_id') ? Number(form.get('loja_id')) : null,
       nome: form.get('nome'),
@@ -520,44 +500,55 @@ async function tabPublicarProduto(c) {
       tipo_entrega: form.get('tipo_entrega'),
       fotos: urls,
       ativo: true
-    });
+    }).select().single();
 
-    const msgEl = document.getElementById('msgProduto');
     if (error) {
       btn.disabled = false;
-      btn.innerHTML = 'Publicar Produto';
-      msgEl.innerHTML = `<div class="alert alert-danger">${error.message}</div>`;
+      btn.textContent = 'Publicar Produto';
+      showToast(error.message, 'danger');
       return;
     }
 
-    msgEl.innerHTML = '<div class="alert alert-success">Produto publicado com sucesso!</div>';
-    showToast('Produto publicado!');
-    setTimeout(() => tabPublicarProduto(c), 800);
+    const waProdUrl = openAdminWhatsApp([
+      'Olá Admin! Novo produto publicado no Dumbanengue-mz:',
+      `• Produto: ${form.get('nome')}`,
+      `• Vendedor: ${perfil.email || perfil.nome}`
+    ].join('\n'));
+    showToast('Produto publicado com sucesso!', 'success', true, { label: 'Enviar no WhatsApp', href: waProdUrl });
+    render('meusProdutos');
   };
 }
 
 async function tabMeusProdutos(c) {
   const { data } = await supabase.from('produtos').select('*').eq('vendedor_id', user.id).order('criado_em', { ascending: false });
-  c.innerHTML = `<h5>Meus Produtos</h5>${(data || []).length ? (data || []).map(p => `
-    <div class="card mb-2">
-      <div class="card-body d-flex justify-content-between align-items-center">
-        <div>
-          <strong>${p.nome}</strong><br>
-          <small class="text-muted">${(p.descricao || '').slice(0, 70)}</small>
-          <div class="mt-2">
-            <span class="badge bg-success">${Number(p.preco || 0).toLocaleString('pt-AO')} mzn</span>
-            <span class="badge bg-secondary ms-1">${p.tipo_entrega || 'imediata'}</span>
+  c.innerHTML = `
+    <div class="d-flex justify-content-between align-items-center mb-3">
+      <h5 class="mb-0">Meus Produtos</h5>
+      <span class="small text-muted tabular-nums">${data?.length || 0} produto(s)</span>
+    </div>
+    <div class="tab-animate">
+      ${(data || []).length ? (data || []).map(p => `
+        <div class="card border-0 shadow-sm mb-2" style="border: 1px solid var(--border-hairline) !important;">
+          <div class="card-body d-flex justify-content-between align-items-center flex-wrap gap-2">
+            <div>
+              <strong>${escapeHtml(p.nome)}</strong>
+              <div class="small text-muted">${escapeHtml((p.descricao || '').slice(0, 75))}</div>
+              <div class="mt-2 d-flex gap-2 align-items-center">
+                <span class="tabular-nums fw-bold text-primary">${formatMoney(p.preco)}</span>
+                <span class="status-label neutral">${escapeHtml(p.tipo_entrega || 'imediata')}</span>
+              </div>
+            </div>
+            <div class="d-flex gap-2">
+              <a href="produto.html?produto=${p.id}" class="btn btn-sm btn-outline-primary">Abrir</a>
+              <button class="btn btn-sm btn-outline-danger btnDelProduto" data-id="${p.id}">Eliminar</button>
+            </div>
           </div>
-        </div>
-        <div class="d-flex gap-2">
-          <button class="btn btn-sm btn-outline-danger btnDelProduto" data-id="${p.id}">Eliminar</button>
-        </div>
-      </div>
-    </div>`).join('') : '<p class="text-muted">Nenhum produto publicado.</p>'}`;
+        </div>`).join('') : '<div class="alert alert-info">Nenhum produto publicado.</div>'}
+    </div>`;
 
   document.querySelectorAll('.btnDelProduto').forEach(b => b.onclick = async () => {
-    if (!confirm('Eliminar este produto?')) return;
     await supabase.from('produtos').delete().eq('id', Number(b.dataset.id));
+    showToast('Produto eliminado.');
     tabMeusProdutos(c);
   });
 }
@@ -569,91 +560,164 @@ async function tabLojas(c) {
   }
 
   const { data: lojas } = await supabase.from('lojas').select('*').eq('vendedor_id', user.id).order('criado_em', { ascending: false });
+  const existingStore = (lojas || [])[0] || null;
 
   c.innerHTML = `
-    <div class="card shadow-sm mb-4 store-form-card">
-      <div class="card-body">
-        <h5 class="mb-3"><i class="bi bi-shop-window"></i> Criar loja</h5>
-        <div class="alert alert-info small rounded-pill border-0">Loja aprovada: 100mt. Só pode ter uma loja por cada subscrição ativa.</div>
+    <div class="card border-0 shadow-sm mb-4 tab-animate" style="border: 1px solid var(--border-hairline) !important;">
+      <div class="card-body p-4">
+        <h5 class="mb-2"><i class="bi bi-shop-window text-primary me-2"></i>${existingStore ? 'Personalizar &amp; Gerir Loja' : 'Criar Nova Loja'}</h5>
+        <p class="small text-muted mb-3">Configure identidade visual, horário e localização GPS para cálculo automático de fretes.</p>
+
         <form id="formLoja">
-          <select class="form-select mb-2" name="tipo" required>
-            <option value="">Tipo de loja...</option>
-            <option value="restaurante">Restaurante</option>
-            <option value="salao">Salão</option>
-            <option value="loja">Loja</option>
-            <option value="servicos">Serviços</option>
-            <option value="outros">Outros</option>
-          </select>
-          <input class="form-control mb-2" name="nome" placeholder="Nome da loja" required>
-          <textarea class="form-control mb-2" name="descricao" rows="3" placeholder="Descrição da loja" required></textarea>
-          <button class="btn btn-primary px-3" type="submit" id="btnCriarLoja">Solicitar aprovação</button>
-        </form>
-        <div id="msgLoja" class="mt-2"></div>
-      </div>
-    </div>
-    <div>
-      <h5 class="mb-3">Minhas Lojas</h5>
-      ${(lojas || []).length ? (lojas || []).map(loja => `
-        <div class="card mb-3 store-card">
-          <div class="card-body d-flex justify-content-between align-items-center flex-wrap gap-2">
-            <div>
-              <strong>${loja.nome}</strong><br>
-              <small class="text-muted">${loja.tipo || 'Loja'} • ${loja.descricao || 'Sem descrição'}</small>
-              <div class="mt-2"><span class="status-pill ${statusClass(loja.status)}">${loja.status || 'pendente'}</span></div>
+          <div class="row g-2 mb-2">
+            <div class="col-md-4">
+              <label class="form-label small fw-semibold">Tipo</label>
+              <select class="form-select" name="tipo" required>
+                <option value="loja" ${existingStore?.tipo === 'loja' ? 'selected' : ''}>Loja</option>
+                <option value="restaurante" ${existingStore?.tipo === 'restaurante' ? 'selected' : ''}>Restaurante</option>
+                <option value="salao" ${existingStore?.tipo === 'salao' ? 'selected' : ''}>Salão</option>
+                <option value="servicos" ${existingStore?.tipo === 'servicos' ? 'selected' : ''}>Serviços</option>
+                <option value="outros" ${existingStore?.tipo === 'outros' ? 'selected' : ''}>Outros</option>
+              </select>
             </div>
-            <div class="d-flex gap-2">
-              <button class="btn btn-sm btn-outline-primary btnCopyLoja" data-id="${loja.id}">Copiar link</button>
-              <a href="loja.html?loja=${loja.id}" class="btn btn-sm btn-outline-secondary">Abrir</a>
+            <div class="col-md-5">
+              <label class="form-label small fw-semibold">Nome da Loja</label>
+              <input class="form-control" name="nome" value="${escapeHtml(existingStore?.nome || '')}" placeholder="Nome da loja" required>
+            </div>
+            <div class="col-md-3">
+              <label class="form-label small fw-semibold">Cor Tema</label>
+              <input type="color" class="form-control form-control-color w-100" name="cor_tema" value="${escapeHtml(existingStore?.cor_tema || '#0f766e')}">
             </div>
           </div>
-        </div>`).join('') : '<p class="text-muted">Ainda sem lojas.</p>'}
-    </div>`;
+
+          <div class="mb-2">
+            <label class="form-label small fw-semibold">Descrição</label>
+            <textarea class="form-control" name="descricao" rows="2" placeholder="Descrição da loja" required>${escapeHtml(existingStore?.descricao || '')}</textarea>
+          </div>
+
+          <div class="row g-2 mb-3">
+            <div class="col-md-4">
+              <label class="form-label small fw-semibold">Horário</label>
+              <input class="form-control" name="horario" value="${escapeHtml(existingStore?.horario || '08:00 - 18:00')}">
+            </div>
+            <div class="col-md-4">
+              <label class="form-label small fw-semibold">Telefone / WhatsApp</label>
+              <input class="form-control" name="telefone" value="${escapeHtml(existingStore?.telefone || perfil.numero || '')}">
+            </div>
+            <div class="col-md-4">
+              <label class="form-label small fw-semibold">Endereço / Bairro</label>
+              <div class="input-group">
+                <input class="form-control" name="endereco" id="lojaEndereco" value="${escapeHtml(existingStore?.endereco || '')}" placeholder="Maputo, Polana...">
+                <button type="button" class="btn btn-outline-primary" id="btnGpsLoja" title="GPS da Loja"><i class="bi bi-crosshair"></i></button>
+              </div>
+              <input type="hidden" name="latitude" id="lojaLat" value="${existingStore?.latitude || ''}">
+              <input type="hidden" name="longitude" id="lojaLng" value="${existingStore?.longitude || ''}">
+            </div>
+          </div>
+
+          <button class="btn btn-primary" type="submit">
+            ${existingStore ? 'Guardar Alterações da Loja' : 'Solicitar Aprovação da Loja'}
+          </button>
+        </form>
+      </div>
+    </div>
+
+    ${(lojas || []).map(loja => `
+      <div class="card border-0 shadow-sm mb-3" style="border: 1px solid var(--border-hairline) !important;">
+        <div class="card-body d-flex justify-content-between align-items-center flex-wrap gap-2">
+          <div class="d-flex align-items-center gap-3">
+            <div class="store-monogram" style="background:${escapeHtml(loja.cor_tema || '#0f766e')};width:48px;height:48px;font-size:1.1rem;border-radius:12px;">
+              ${escapeHtml((loja.nome || 'L').charAt(0).toUpperCase())}
+            </div>
+            <div>
+              <strong>${escapeHtml(loja.nome)}</strong>
+              <div class="small text-muted">${escapeHtml(loja.tipo || 'Loja')} · ${escapeHtml(loja.endereco || 'Moçambique')}</div>
+              <div class="mt-1">${statusBadge(loja.status || 'pendente')}</div>
+            </div>
+          </div>
+          <div class="d-flex gap-2">
+            <button class="btn btn-sm btn-outline-primary btnCopyLoja" data-id="${loja.id}">Copiar link</button>
+            <a href="loja.html?loja=${loja.id}" class="btn btn-sm btn-primary">Abrir Vitrine</a>
+          </div>
+        </div>
+      </div>`).join('')}`;
+
+  document.getElementById('btnGpsLoja').onclick = async () => {
+    try {
+      const loc = await getUserLocation();
+      document.getElementById('lojaLat').value = loc.lat;
+      document.getElementById('lojaLng').value = loc.lng;
+      showToast('Coordenadas GPS da loja capturadas!');
+    } catch (err) {
+      showToast(err.message || 'Não foi possível obter GPS.', 'warning', true);
+    }
+  };
 
   document.getElementById('formLoja').onsubmit = async e => {
     e.preventDefault();
-    if (!perfil.loja_subscricao_ativa) {
-      document.getElementById('msgLoja').innerHTML = '<div class="alert alert-warning">Necesita de subscrição de loja ativa para solicitar criação.</div>';
-      return;
-    }
-
     const form = new FormData(e.target);
-    const { data: existentes } = await supabase.from('lojas').select('id').eq('vendedor_id', user.id).maybeSingle();
-    if (existentes) {
-      document.getElementById('msgLoja').innerHTML = '<div class="alert alert-warning">Você já possui uma loja registada.</div>';
+
+    if (existingStore) {
+      const fullUpdate = {
+        tipo: form.get('tipo'),
+        nome: form.get('nome'),
+        descricao: form.get('descricao'),
+        cor_tema: form.get('cor_tema'),
+        horario: form.get('horario'),
+        telefone: form.get('telefone'),
+        endereco: form.get('endereco'),
+        latitude: form.get('latitude') ? Number(form.get('latitude')) : null,
+        longitude: form.get('longitude') ? Number(form.get('longitude')) : null
+      };
+      const { error } = await supabase.from('lojas').update(fullUpdate).eq('id', existingStore.id);
+      if (error) {
+        // Fallback to core columns if SQL migration not run yet
+        await supabase.from('lojas').update({
+          tipo: form.get('tipo'),
+          nome: form.get('nome'),
+          descricao: form.get('descricao')
+        }).eq('id', existingStore.id);
+      }
+      showToast('Loja atualizada!', 'success', true);
+      tabLojas(c);
       return;
     }
 
-    const { error } = await supabase.from('lojas').insert({
+    if (!perfil.loja_subscricao_ativa) {
+      showToast('Precisa de subscrição de loja ativa (vá a Subscrição).', 'warning');
+      return;
+    }
+
+    const { data: createdLoja, error } = await supabase.from('lojas').insert({
       vendedor_id: user.id,
       tipo: form.get('tipo'),
       nome: form.get('nome'),
       descricao: form.get('descricao'),
       status: 'pendente'
-    });
-
+    }).select().single();
     if (error) {
-      document.getElementById('msgLoja').innerHTML = `<div class="alert alert-danger">${error.message}</div>`;
+      showToast(error.message, 'danger');
       return;
     }
-
-    document.getElementById('msgLoja').innerHTML = '<div class="alert alert-success">Loja enviada para aprovação do admin.</div>';
-    showToast('Loja enviada para aprovação');
+    const waUrl = openAdminWhatsApp([
+      'Olá Admin! Nova solicitação de loja no Dumbanengue-mz:',
+      `• Loja: ${form.get('nome')}`,
+      `• Vendedor: ${perfil.email || perfil.nome}`
+    ].join('\n'));
+    showToast('Loja enviada para aprovação do Admin!', 'success', true, { label: 'Abrir WhatsApp do Admin', href: waUrl });
     tabLojas(c);
   };
 
   document.querySelectorAll('.btnCopyLoja').forEach(btn => {
     btn.onclick = async () => {
       const link = `${location.origin}${location.pathname.replace(/\/[^/]*$/, '/')}loja.html?loja=${btn.dataset.id}`;
-      try {
-        await navigator.clipboard.writeText(link);
-        showToast('Link da loja copiado!');
-      } catch (err) {
-        showToast('Não foi possível copiar.', 'danger');
-      }
+      await navigator.clipboard.writeText(link);
+      showToast('Link da loja copiado!');
     };
   });
 }
 
+// CRITICAL APPROVAL GATE: Sellers ONLY see service requests AFTER Admin approves!
 async function tabSolicitacoes(c) {
   if (perfil.role === 'vendedor') {
     const { data } = await supabase
@@ -662,57 +726,96 @@ async function tabSolicitacoes(c) {
       .eq('vendedor_id', user.id)
       .order('criado_em', { ascending: false });
 
-    const pedidos = (data || []).map(s => {
-      const status = normalizeStatusLabel(s.status);
-      const mostrarAceitar = status === 'pendente';
-      const mostrarRecusar = status === 'pendente';
-      const mostrarConcluir = status === 'aceite';
+    const aprovadas = (data || []).filter(isServiceVisibleToSeller);
 
-      return `
-        <div class="border rounded p-3 mb-3 position-relative">
-          <div class="d-flex justify-content-between align-items-center mb-2">
-            <strong>${s.servicos?.titulo || 'Serviço'}</strong>
-            ${statusBadge(s.status)}
-          </div>
-          <div class="small text-muted mb-2">Cliente: ${s.profiles?.nome || '—'} • ${s.profiles?.numero || '—'}</div>
-          <div class="small text-muted mb-3">${formatDate(s.criado_em)}</div>
-          <div class="d-flex gap-2 flex-wrap">
-            ${mostrarAceitar ? `<button class="btn btn-sm btn-success btnAccept" data-id="${s.id}">Aceitar</button>` : ''}
-            ${mostrarConcluir ? `<button class="btn btn-sm btn-primary btnComplete" data-id="${s.id}">Marcar como concluído</button>` : ''}
-            ${mostrarRecusar ? `<button class="btn btn-sm btn-outline-danger btnReject" data-id="${s.id}">Recusar</button>` : ''}
-          </div>
+    c.innerHTML = `
+      <div class="d-flex justify-content-between align-items-center mb-3 flex-wrap gap-2">
+        <div>
+          <h5 class="mb-0">Solicitações Aprovadas pelo Admin</h5>
+          <small class="text-muted">Novos pedidos só aparecem aqui após revisão e aprovação do Admin.</small>
         </div>
-      `;
-    }).join('');
+        <span class="small text-muted tabular-nums">${aprovadas.length} visível(is)</span>
+      </div>
+      <div class="tab-animate">
+        ${aprovadas.length ? aprovadas.map(s => {
+          const st = String(s.status || '').toLowerCase();
+          const code = s.codigo_rastreio || `SRV-${s.id}`;
+          return `
+            <div class="card border-0 shadow-sm mb-3" style="border: 1px solid var(--border-hairline) !important;">
+              <div class="card-body">
+                <div class="d-flex justify-content-between align-items-center flex-wrap gap-2 mb-2">
+                  <div>
+                    <div class="meta-line mb-1">
+                      <span class="tabular-nums fw-semibold text-dark">${escapeHtml(code)}</span>
+                      <span class="meta-sep">·</span>
+                      <span>${formatDate(s.criado_em)}</span>
+                    </div>
+                    <strong>${escapeHtml(s.servicos?.titulo || 'Serviço')}</strong>
+                  </div>
+                  ${statusBadge(s.status)}
+                </div>
+                <div class="small text-muted mb-2">
+                  Cliente: <strong>${escapeHtml(s.profiles?.nome || '—')}</strong> · ${escapeHtml(s.profiles?.numero || '—')}
+                  ${s.endereco_cliente ? ` · ${escapeHtml(s.endereco_cliente)}` : ''}
+                </div>
+                ${s.observacoes ? `<div class="small bg-light p-2 rounded mb-3">Obs: ${escapeHtml(s.observacoes)}</div>` : ''}
+                <div class="d-flex gap-2 flex-wrap">
+                  ${st === 'aprovado_admin' ? `<button class="btn btn-sm btn-primary btnAccept" data-id="${s.id}" data-code="${escapeHtml(code)}" data-cli="${s.cliente_id}">Aceitar Serviço</button>` : ''}
+                  ${st === 'aceita' ? `<button class="btn btn-sm btn-primary btnStart" data-id="${s.id}" data-code="${escapeHtml(code)}" data-cli="${s.cliente_id}">Iniciar / A Caminho</button>` : ''}
+                  ${['aceita', 'em_andamento'].includes(st) ? `<button class="btn btn-sm btn-success btnComplete" data-id="${s.id}" data-code="${escapeHtml(code)}" data-cli="${s.cliente_id}">Concluir Serviço</button>` : ''}
+                  ${st === 'aprovado_admin' ? `<button class="btn btn-sm btn-outline-danger btnReject" data-id="${s.id}" data-code="${escapeHtml(code)}" data-cli="${s.cliente_id}">Recusar</button>` : ''}
+                  <a href="rastreio.html?codigo=${encodeURIComponent(code)}" class="btn btn-sm btn-outline-secondary ms-auto"><i class="bi bi-geo-alt me-1"></i>Rastreio</a>
+                </div>
+              </div>
+            </div>`;
+        }).join('') : '<div class="alert alert-info">Nenhuma solicitação aprovada pelo Admin ainda.</div>'}
+      </div>`;
 
-    c.innerHTML = `<h5>Solicitações Recebidas</h5>${(data || []).length ? pedidos : '<p class="text-muted">Sem solicitações.</p>'}`;
+    async function updateSolStatus(btn, newStatus, tituloEv) {
+      btn.disabled = true;
+      const id = btn.dataset.id;
+      const code = btn.dataset.code;
+      const cliId = btn.dataset.cli;
+      const primary = newStatus === 'concluida'
+        ? { status: newStatus, concluida_em: new Date().toISOString() }
+        : { status: newStatus };
+      const fallbacks = newStatus === 'recusada'
+        ? [{ status: 'recusada' }, { status: 'recusado' }, { status: 'cancelado' }]
+        : [{ status: newStatus }];
 
-    document.querySelectorAll('.btnAccept').forEach(b => b.onclick = async () => {
-      const id = normalizeId(b.dataset.id);
-      if (id === null) return;
-      await supabase.from('solicitacoes').update({ status: 'aceita' }).eq('id', id);
-      showToast('Solicitação aceita.');
+      const res = await safeUpdate('solicitacoes', id, primary, fallbacks);
+      if (res.error) {
+        showToast('Erro ao atualizar solicitação: ' + res.error.message, 'danger');
+        btn.disabled = false;
+        return;
+      }
+      await recordTrackingEvent({
+        codigo_rastreio: code,
+        tipo_referencia: 'servico',
+        referencia_id: id,
+        status: res.data?.[0]?.status || newStatus,
+        titulo: tituloEv,
+        ator_id: user.id
+      });
+      await createNotification({
+        user_id: cliId,
+        titulo: tituloEv,
+        mensagem: `Seu pedido de serviço ${code} foi atualizado para: ${getStatusMeta(newStatus).label}.`,
+        tipo: 'info',
+        link: `rastreio.html?codigo=${code}`
+      });
+      showToast(tituloEv, 'success', true);
       tabSolicitacoes(c);
-    });
+    }
 
-    document.querySelectorAll('.btnComplete').forEach(b => b.onclick = async () => {
-      const id = normalizeId(b.dataset.id);
-      if (id === null) return;
-      await supabase.from('solicitacoes').update({ status: 'concluida', concluida_em: new Date().toISOString() }).eq('id', id);
-      showToast('Serviço concluído.');
-      tabSolicitacoes(c);
-    });
-
-    document.querySelectorAll('.btnReject').forEach(b => b.onclick = async () => {
-      const id = normalizeId(b.dataset.id);
-      if (id === null) return;
-      await supabase.from('solicitacoes').update({ status: 'recusada' }).eq('id', id);
-      showToast('Solicitação recusada.');
-      tabSolicitacoes(c);
-    });
+    document.querySelectorAll('.btnAccept').forEach(b => b.onclick = () => updateSolStatus(b, 'aceita', 'Serviço aceite pelo prestador'));
+    document.querySelectorAll('.btnStart').forEach(b => b.onclick = () => updateSolStatus(b, 'em_andamento', 'Prestador em execução / a caminho'));
+    document.querySelectorAll('.btnComplete').forEach(b => b.onclick = () => updateSolStatus(b, 'concluida', 'Serviço concluído'));
+    document.querySelectorAll('.btnReject').forEach(b => b.onclick = () => updateSolStatus(b, 'recusada', 'Serviço recusado pelo prestador'));
     return;
   }
 
+  // CLIENT VIEW: sees ALL statuses immediately (pending admin -> approved -> accepted -> in progress -> completed)
   const { data } = await supabase
     .from('solicitacoes')
     .select('*, servicos(titulo, vendedor_id), profiles:vendedor_id(nome,numero)')
@@ -720,46 +823,69 @@ async function tabSolicitacoes(c) {
     .order('criado_em', { ascending: false });
 
   const rows = await Promise.all((data || []).map(async solicitacao => {
+    const code = solicitacao.codigo_rastreio || `SRV-${solicitacao.id}`;
     const { data: reviewData } = await supabase.from('avaliacoes').select('id').eq('cliente_id', user.id).eq('servico_id', solicitacao.servico_id).maybeSingle();
     const jaAvaliou = !!reviewData;
 
     const avaliacaoHtml = jaAvaliou
-      ? '<div class="small text-success">Você já avaliou este serviço.</div>'
+      ? '<div class="small text-success mt-2"><i class="bi bi-check-circle me-1"></i>Já avaliou este serviço.</div>'
       : (solicitacao.status === 'concluida' ? `
-        <div class="mt-3">
-          <div class="mb-2">
-            <label class="form-label">Avaliar serviço</label>
-            <select class="form-select form-select-sm estrelas-${solicitacao.id}">
-              <option value="5">⭐⭐⭐⭐⭐</option>
-              <option value="4">⭐⭐⭐⭐</option>
-              <option value="3">⭐⭐⭐</option>
-              <option value="2">⭐⭐</option>
-              <option value="1">⭐</option>
-            </select>
-          </div>
-          <textarea class="form-control form-control-sm mb-2 comentario-${solicitacao.id}" rows="2" placeholder="Comentário..."></textarea>
-          <button class="btn btn-sm btn-warning btnAvaliar" data-id="${solicitacao.id}" data-vendedor="${solicitacao.servicos?.vendedor_id || ''}" data-servico="${solicitacao.servico_id}">Avaliar</button>
+        <div class="mt-3 p-3 rounded-3 bg-light border">
+          <label class="form-label small fw-semibold">Avaliar serviço concluído</label>
+          <select class="form-select form-select-sm mb-2 estrelas-${solicitacao.id}">
+            <option value="5">5 estrelas — Excelente</option>
+            <option value="4">4 estrelas — Muito bom</option>
+            <option value="3">3 estrelas — Bom</option>
+            <option value="2">2 estrelas — Regular</option>
+            <option value="1">1 estrela — Fraco</option>
+          </select>
+          <textarea class="form-control form-control-sm mb-2 comentario-${solicitacao.id}" rows="2" placeholder="Conte sua experiência..."></textarea>
+          <button class="btn btn-sm btn-primary btnAvaliar" data-id="${solicitacao.id}" data-vendedor="${solicitacao.servicos?.vendedor_id || ''}" data-servico="${solicitacao.servico_id}">Enviar Avaliação</button>
         </div>` : '');
 
     return `
-      <div class="border rounded p-3 mb-3">
-        <div class="d-flex justify-content-between align-items-center mb-2">
-          <strong>${solicitacao.servicos?.titulo || 'Serviço'}</strong>
-          ${statusBadge(solicitacao.status)}
+      <div class="card border-0 shadow-sm mb-3" style="border: 1px solid var(--border-hairline) !important;">
+        <div class="card-body">
+          <div class="d-flex justify-content-between align-items-center flex-wrap gap-2 mb-2">
+            <div>
+              <div class="meta-line mb-1">
+                <span class="tabular-nums fw-semibold text-dark">${escapeHtml(code)}</span>
+                <span class="meta-sep">·</span>
+                <span>${formatDate(solicitacao.criado_em)}</span>
+              </div>
+              <strong>${escapeHtml(solicitacao.servicos?.titulo || 'Serviço')}</strong>
+            </div>
+            ${statusBadge(solicitacao.status)}
+          </div>
+          <div class="small text-muted mb-3">Prestador: ${escapeHtml(solicitacao.profiles?.nome || '—')}</div>
+          <div class="d-flex gap-2 flex-wrap">
+            <a href="rastreio.html?codigo=${encodeURIComponent(code)}" class="btn btn-sm btn-outline-primary"><i class="bi bi-geo-alt me-1"></i>Acompanhar Status &amp; Rastreio</a>
+            ${['aceita', 'em_andamento'].includes(solicitacao.status) ? `<button class="btn btn-sm btn-success btnConcluir" data-id="${solicitacao.id}" data-code="${escapeHtml(code)}">Confirmar Conclusão</button>` : ''}
+          </div>
+          ${avaliacaoHtml}
         </div>
-        <div class="small text-muted mb-2">Vendedor: ${solicitacao.profiles?.nome || '—'}</div>
-        <div class="small text-muted mb-3">${formatDate(solicitacao.criado_em)}</div>
-        ${solicitacao.status === 'aceita' ? `<button class="btn btn-sm btn-primary btnConcluir" data-id="${solicitacao.id}">Marcar como concluído</button>` : ''}
-        ${avaliacaoHtml}
-      </div>
-    `;
+      </div>`;
   }));
 
-  c.innerHTML = `<h5>Minhas Solicitações</h5>${rows.length ? rows.join('') : '<p class="text-muted">Você ainda não fez solicitações.</p>'}`;
+  c.innerHTML = `<h5 class="mb-3">Minhas Solicitações de Serviço</h5><div class="tab-animate">${rows.length ? rows.join('') : '<div class="alert alert-info">Você ainda não solicitou nenhum serviço.</div>'}</div>`;
 
   document.querySelectorAll('.btnConcluir').forEach(b => b.onclick = async () => {
-    await supabase.from('solicitacoes').update({ status: 'concluida', concluida_em: new Date().toISOString() }).eq('id', b.dataset.id);
-    showToast('Solicitação concluída.');
+    b.disabled = true;
+    const res = await safeUpdate('solicitacoes', b.dataset.id, { status: 'concluida', concluida_em: new Date().toISOString() }, { status: 'concluida' });
+    if (res.error) {
+      showToast('Erro ao concluir solicitação: ' + res.error.message, 'danger');
+      b.disabled = false;
+      return;
+    }
+    await recordTrackingEvent({
+      codigo_rastreio: b.dataset.code,
+      tipo_referencia: 'servico',
+      referencia_id: b.dataset.id,
+      status: 'concluida',
+      titulo: 'Serviço confirmado como concluído pelo cliente',
+      ator_id: user.id
+    });
+    showToast('Solicitação concluída!', 'success', true);
     tabSolicitacoes(c);
   });
 
@@ -767,96 +893,212 @@ async function tabSolicitacoes(c) {
     b.onclick = async () => {
       const estrelas = Number(document.querySelector(`.estrelas-${b.dataset.id}`)?.value || 5);
       const comentario = document.querySelector(`.comentario-${b.dataset.id}`)?.value || '';
-      const { data: existing } = await supabase.from('avaliacoes').select('id').eq('cliente_id', user.id).eq('servico_id', Number(b.dataset.servico)).maybeSingle();
-      if (existing) {
-        alert('Você só pode avaliar um serviço uma vez.');
-        return;
-      }
-
       const { error } = await supabase.from('avaliacoes').insert({
         vendedor_id: b.dataset.vendedor,
         cliente_id: user.id,
-        servico_id: Number(b.dataset.servico),
+        servico_id: b.dataset.servico || null,
         estrelas,
         comentario
       });
-
       if (error) {
-        alert('Não foi possível enviar a avaliação: ' + error.message);
+        showToast('Erro ao avaliar: ' + error.message, 'danger');
         return;
       }
-
-      showToast('Avaliação enviada!');
-      announceText('Avaliação enviada');
+      showToast('Avaliação enviada!', 'success', true);
       tabSolicitacoes(c);
     };
   });
 }
 
+// CRITICAL APPROVAL GATE: Seller ONLY sees purchases AFTER Admin approves!
 async function tabCompras(c) {
   const { data } = await supabase
     .from('compras')
-    .select('*, itens_compra(*), cliente:cliente_id(nome,email), vendedor:vendedor_id(nome,email)')
+    .select('*, itens_compra(*), cliente:cliente_id(nome,email,numero), vendedor:vendedor_id(nome,email)')
     .or(`cliente_id.eq.${user.id},vendedor_id.eq.${user.id}`)
     .order('criado_em', { ascending: false });
 
-  const rows = (data || []).map(compra => {
-    const status = String(compra.status || 'pendente');
-    const { data: dataCompra, hora: horaCompra } = formatDateTime(compra.criado_em);
+  const filtered = (data || []).filter(compra => {
+    if (compra.cliente_id === user.id) return true; // Client ALWAYS sees their orders & status
+    if (compra.vendedor_id === user.id) return isPurchaseVisibleToSeller(compra); // Seller ONLY after Admin approval
+    return false;
+  });
+
+  const rows = filtered.map(compra => {
+    const isSellerOrder = compra.vendedor_id === user.id && compra.cliente_id !== user.id;
+    const status = String(compra.status_rastreio || compra.status || 'pendente');
+    const code = compra.codigo_rastreio || `CMP-${compra.id}`;
     const total = Number(compra.valor_total || 0);
-    const partner = perfil.role === 'vendedor'
-      ? (compra.cliente?.nome || 'Cliente')
-      : (compra.vendedor?.nome || 'Vendedor');
+    const partner = isSellerOrder ? (compra.cliente?.nome || 'Cliente') : (compra.vendedor?.nome || 'Vendedor');
 
     return `
-      <div class="card mb-3 purchase-card">
+      <div class="card border-0 shadow-sm mb-3" style="border: 1px solid var(--border-hairline) !important;">
         <div class="card-body">
-          <div class="d-flex justify-content-between align-items-center mb-3 gap-2 flex-wrap">
+          <div class="d-flex justify-content-between align-items-start flex-wrap gap-2 mb-3">
             <div>
-              <div class="small text-uppercase text-primary fw-bold mb-1">${perfil.role === 'vendedor' ? 'Compra para cliente' : 'Compra'}</div>
-              <strong>${partner}</strong>
-            </div>
-            <span class="status-pill ${statusClass(status)}">${status}</span>
-          </div>
-
-          <div class="purchase-meta row g-2 mb-3">
-            <div class="col-6 col-md-3">
-              <small class="text-muted d-block">Data</small>
-              <strong>${dataCompra}</strong>
-            </div>
-            <div class="col-6 col-md-3">
-              <small class="text-muted d-block">Hora</small>
-              <strong>${horaCompra}</strong>
-            </div>
-            <div class="col-6 col-md-3">
-              <small class="text-muted d-block">Preço</small>
-              <strong>${total.toLocaleString('pt-AO')} mzn</strong>
-            </div>
-            <div class="col-6 col-md-3">
-              <small class="text-muted d-block">Status</small>
-              <strong>${status}</strong>
-            </div>
-          </div>
-
-          <div class="purchase-items">
-            ${(compra.itens_compra || []).length ? (compra.itens_compra || []).map(item => `
-              <div class="d-flex justify-content-between align-items-center py-2 border-bottom">
-                <span>${item.nome}</span>
-                <span class="text-end">
-                  <span class="fw-semibold">${Number(item.preco || 0).toLocaleString('pt-AO')} mzn</span>
-                  <span class="text-muted small"> x ${item.quantidade || 1}</span>
-                </span>
+              <div class="meta-line mb-1">
+                <span>${isSellerOrder ? 'Venda Aprovada' : 'Meu Pedido'}</span>
+                <span class="meta-sep">·</span>
+                <span class="tabular-nums fw-semibold text-dark">${escapeHtml(code)}</span>
+                <span class="meta-sep">·</span>
+                <span class="tabular-nums">${formatDate(compra.criado_em)}</span>
               </div>
-            `).join('') : '<div class="small text-muted">Sem itens nesta compra.</div>'}
+              <strong>${escapeHtml(partner)}</strong>
+              ${compra.endereco_entrega ? `<div class="small text-muted"><i class="bi bi-geo-alt me-1"></i>${escapeHtml(compra.endereco_entrega)}</div>` : ''}
+            </div>
+            ${statusBadge(status)}
           </div>
 
-          <div class="mt-3 text-end fw-bold fs-5 text-success">Total: ${total.toLocaleString('pt-AO')} mzn</div>
+          <div class="rounded-3 p-2 mb-3" style="background: var(--surface-alt);">
+            ${(compra.itens_compra || []).length ? (compra.itens_compra || []).map(item => `
+              <div class="d-flex justify-content-between align-items-center py-1 px-2 border-bottom border-light-subtle small">
+                <span>${escapeHtml(item.nome)}</span>
+                <span class="tabular-nums">${formatMoney(item.preco)} × ${item.quantidade || 1}</span>
+              </div>
+            `).join('') : '<div class="small text-muted px-2">Itens registados no pedido.</div>'}
+          </div>
+
+          <div class="d-flex justify-content-between align-items-center flex-wrap gap-2">
+            <div class="fw-bold tabular-nums text-primary fs-6">Total: ${formatMoney(total)}</div>
+            <div class="d-flex gap-2 flex-wrap">
+              ${isSellerOrder && status === 'aprovado' ? `<button class="btn btn-sm btn-primary btnOrderStage" data-id="${compra.id}" data-code="${escapeHtml(code)}" data-cli="${compra.cliente_id}" data-stage="em_preparacao">Preparar Pedido</button>` : ''}
+              ${isSellerOrder && status === 'em_preparacao' ? `<button class="btn btn-sm btn-primary btnOrderStage" data-id="${compra.id}" data-code="${escapeHtml(code)}" data-cli="${compra.cliente_id}" data-stage="em_transito">Enviar / Em Trânsito</button>` : ''}
+              ${isSellerOrder && status === 'em_transito' ? `<button class="btn btn-sm btn-success btnOrderStage" data-id="${compra.id}" data-code="${escapeHtml(code)}" data-cli="${compra.cliente_id}" data-stage="entregue">Confirmar Entrega</button>` : ''}
+              <a href="rastreio.html?codigo=${encodeURIComponent(code)}" class="btn btn-sm btn-outline-primary">
+                <i class="bi bi-geo-alt me-1"></i>Rastrear Encomenda
+              </a>
+            </div>
+          </div>
         </div>
-      </div>
-    `;
+      </div>`;
   }).join('');
 
-  c.innerHTML = `<h5 class="mb-3"><i class="bi bi-receipt"></i> Histórico de Compras</h5>${rows.length ? rows : '<div class="alert alert-info">Nenhuma compra registada.</div>'}`;
+  c.innerHTML = `
+    <div class="d-flex justify-content-between align-items-center mb-3 flex-wrap gap-2">
+      <div>
+        <h5 class="mb-0">Compras &amp; Encomendas</h5>
+        <small class="text-muted">${perfil.role === 'vendedor' ? 'Vendedores só visualizam encomendas após aprovação do Admin.' : 'Acompanhe o estado e rastreio das suas compras.'}</small>
+      </div>
+      <span class="small text-muted tabular-nums">${filtered.length} registo(s)</span>
+    </div>
+    <div class="tab-animate">${rows || '<div class="alert alert-info">Nenhuma compra registada ainda.</div>'}</div>`;
+
+  document.querySelectorAll('.btnOrderStage').forEach(btn => {
+    btn.onclick = async () => {
+      btn.disabled = true;
+      const id = btn.dataset.id;
+      const code = btn.dataset.code;
+      const stage = btn.dataset.stage;
+      const cli = btn.dataset.cli;
+      const res = await safeUpdate('compras', id, { status: stage, status_rastreio: stage }, { status: stage });
+      if (res.error) {
+        showToast('Erro ao atualizar encomenda: ' + res.error.message, 'danger');
+        btn.disabled = false;
+        return;
+      }
+      await recordTrackingEvent({
+        codigo_rastreio: code,
+        tipo_referencia: 'compra',
+        referencia_id: id,
+        status: stage,
+        titulo: `Pedido atualizado: ${getStatusMeta(stage).label}`,
+        ator_id: user.id
+      });
+      await createNotification({
+        user_id: cli,
+        titulo: `Encomenda ${code} atualizada`,
+        mensagem: `Novo estado: ${getStatusMeta(stage).label}.`,
+        tipo: 'info',
+        link: `rastreio.html?codigo=${code}`
+      });
+      showToast(`Estado atualizado para ${getStatusMeta(stage).label}!`, 'success', true);
+      tabCompras(c);
+    };
+  });
+}
+
+async function tabFretes(c) {
+  const { data: fretes } = await safeQuery(
+    supabase
+      .from('fretes')
+      .select('*')
+      .or(`cliente_id.eq.${user.id},vendedor_id.eq.${user.id},entregador_id.eq.${user.id}`)
+      .order('criado_em', { ascending: false }),
+    { data: [] }
+  );
+
+  const visible = (fretes || []).filter(f => {
+    if (f.cliente_id === user.id || f.entregador_id === user.id) return true;
+    if (f.vendedor_id === user.id) return f.aprovado_admin === true;
+    return false;
+  });
+
+  c.innerHTML = `
+    <div class="d-flex justify-content-between align-items-center mb-3 flex-wrap gap-2">
+      <div>
+        <h5 class="mb-0">Fretes &amp; Entregas ao Vivo</h5>
+        <small class="text-muted">Acompanhe entregas no mapa ou transmita GPS em tempo real.</small>
+      </div>
+      <a href="rastreio.html?modo=frete" class="btn btn-sm btn-primary"><i class="bi bi-plus-circle me-1"></i>Solicitar Novo Frete</a>
+    </div>
+    <div class="tab-animate">
+      ${visible.length ? visible.map(f => {
+        const canTransmit = (f.vendedor_id === user.id || f.entregador_id === user.id) && f.aprovado_admin && f.status !== 'entregue';
+        const isBroadcasting = broadcastingFreightId === f.id;
+        return `
+          <div class="card border-0 shadow-sm mb-3" style="border: 1px solid var(--border-hairline) !important;">
+            <div class="card-body">
+              <div class="d-flex justify-content-between align-items-start flex-wrap gap-2 mb-2">
+                <div>
+                  <div class="meta-line mb-1">
+                    <span class="tabular-nums fw-semibold text-dark">${escapeHtml(f.codigo_rastreio)}</span>
+                    <span class="meta-sep">·</span>
+                    <span>${escapeHtml(f.tipo_veiculo)}</span>
+                    <span class="meta-sep">·</span>
+                    <span class="tabular-nums">${f.distancia_km} km</span>
+                  </div>
+                  <div class="fw-semibold">${escapeHtml(f.origem_endereco || 'Origem')} → ${escapeHtml(f.destino_endereco || 'Destino')}</div>
+                </div>
+                ${statusBadge(f.status)}
+              </div>
+              <div class="d-flex justify-content-between align-items-center flex-wrap gap-2 pt-2 border-top">
+                <span class="tabular-nums fw-bold text-primary">${formatMoney(f.valor_frete)}</span>
+                <div class="d-flex gap-2 flex-wrap">
+                  ${canTransmit ? `
+                    <button class="btn btn-sm ${isBroadcasting ? 'btn-danger' : 'btn-outline-success'} btnGpsStream" data-id="${f.id}">
+                      <i class="bi bi-broadcast me-1"></i>${isBroadcasting ? 'Parar GPS ao Vivo' : 'Transmitir GPS ao Vivo'}
+                    </button>` : ''}
+                  <a href="rastreio.html?codigo=${encodeURIComponent(f.codigo_rastreio)}" class="btn btn-sm btn-primary">
+                    <i class="bi bi-map me-1"></i>Abrir Mapa ao Vivo
+                  </a>
+                </div>
+              </div>
+            </div>
+          </div>`;
+      }).join('') : '<div class="alert alert-info">Sem fretes registados.</div>'}
+    </div>`;
+
+  document.querySelectorAll('.btnGpsStream').forEach(btn => {
+    btn.onclick = () => {
+      const id = Number(btn.dataset.id);
+      if (broadcastingFreightId === id) {
+        stopCourierGpsBroadcast();
+        broadcastingFreightId = null;
+        showToast('Transmissão GPS encerrada.');
+        tabFretes(c);
+        return;
+      }
+      broadcastingFreightId = id;
+      startCourierGpsBroadcast(id, () => {}, err => {
+        const msg = /permissions? policy/i.test(err?.message || '')
+          ? 'GPS bloqueado na pré-visualização (iframe). Abra o site numa nova aba para transmitir.'
+          : (err?.code === 1 ? 'Permissão GPS bloqueada no navegador.' : 'Sinal GPS indisponível neste dispositivo.');
+        showToast(msg, 'warning', true);
+      });
+      showToast('Transmitindo localização GPS em tempo real!', 'success', true);
+      tabFretes(c);
+    };
+  });
 }
 
 async function tabSubscricao(c) {
@@ -866,49 +1108,48 @@ async function tabSubscricao(c) {
   }
 
   c.innerHTML = `
-    <div class="card shadow-sm subscription-card">
-      <div class="card-body">
-        <h5 class="mb-3"><i class="bi bi-star-fill text-warning"></i> Subscrição Vendedor</h5>
-        <div class="row g-3">
+    <div class="card border-0 shadow-sm tab-animate" style="border: 1px solid var(--border-hairline) !important;">
+      <div class="card-body p-4">
+        <h5 class="mb-3"><i class="bi bi-star-fill text-warning me-2"></i>Subscrição Vendedor &amp; Loja</h5>
+        <div class="row g-3 mb-3">
           <div class="col-md-6">
-            <div class="p-3 rounded-4 bg-light border">
-              <small class="text-muted d-block mb-1">Preço</small>
-              <strong>${PRECO_SUBSCRICAO}</strong>
+            <div class="p-3 rounded-3" style="background: var(--surface-alt); border: 1px solid var(--border-hairline);">
+              <small class="text-muted d-block mb-1">Plano Vendedor</small>
+              <strong class="tabular-nums fs-5">${formatMoney(systemConfig.preco_subscricao_mzn || 75)} / mês</strong>
+              <div class="mt-2">${perfil.subscricao_ativa ? '<span class="status-label success">Ativa</span>' : '<span class="status-label neutral">Inativa</span>'}</div>
+              <small class="text-muted d-block mt-1 tabular-nums">Expira: ${perfil.subscricao_expira_em ? formatDate(perfil.subscricao_expira_em) : 'Sem prazo'}</small>
             </div>
           </div>
           <div class="col-md-6">
-            <div class="p-3 rounded-4 bg-light border">
-              <small class="text-muted d-block mb-1">Loja</small>
-              <strong>100mt</strong>
+            <div class="p-3 rounded-3" style="background: var(--surface-alt); border: 1px solid var(--border-hairline);">
+              <small class="text-muted d-block mb-1">Plano Loja Oficial</small>
+              <strong class="tabular-nums fs-5">${formatMoney(systemConfig.preco_loja_mzn || 100)} / mês</strong>
+              <div class="mt-2">${perfil.loja_subscricao_ativa ? '<span class="status-label success">Ativa</span>' : '<span class="status-label neutral">Inativa</span>'}</div>
+              <small class="text-muted d-block mt-1 tabular-nums">Expira: ${perfil.loja_subscricao_expira_em ? formatDate(perfil.loja_subscricao_expira_em) : 'Sem prazo'}</small>
             </div>
           </div>
         </div>
-        <div class="mt-3">
-          <p class="mb-2">Estado: ${perfil.subscricao_ativa ? '<span class="badge bg-success">Ativa</span>' : '<span class="badge bg-secondary">Inativa</span>'}</p>
-          <p class="mb-0"><strong>Expira em:</strong> ${perfil.subscricao_expira_em ? formatDate(perfil.subscricao_expira_em) : 'Sem prazo definido'}</p>
-        </div>
-        <div class="d-flex gap-2 flex-wrap mt-4">
-          <button class="btn btn-success" id="btnSub"><i class="bi bi-whatsapp"></i> Fazer Subscrição</button>
-          <button class="btn btn-warning" id="btnSubLoja"><i class="bi bi-shop"></i> Solicitar Loja</button>
+        <div class="d-flex gap-2 flex-wrap">
+          <button class="btn btn-primary" id="btnSub"><i class="bi bi-whatsapp me-1"></i>Solicitar Subscrição Vendedor</button>
+          <button class="btn btn-outline-primary" id="btnSubLoja"><i class="bi bi-shop me-1"></i>Solicitar Ativação de Loja</button>
         </div>
       </div>
     </div>`;
 
   document.getElementById('btnSub').onclick = async () => {
     const { error } = await supabase.from('pedidos_subscricao').insert({ vendedor_id: user.id, status: 'pendente' });
-    if (!error) {
-      const msg = encodeURIComponent(`Quero fazer subscrição (vendedor: ${perfil.nome} - ${perfil.email})`);
-      window.open(`https://wa.me/${WHATSAPP_ADMIN}?text=${msg}`, '_blank');
-      showToast('Pedido enviado! Aguarde aprovação do admin.');
+    if (error) {
+      showToast('Erro ao solicitar subscrição: ' + error.message, 'danger');
+      return;
     }
+    const waUrl = openAdminWhatsApp([
+      'Olá Admin! Pedido de subscrição no Dumbanengue-mz:',
+      `• Vendedor: ${perfil.email || perfil.nome}`
+    ].join('\n'));
+    showToast('Pedido enviado! Aguarde aprovação do Admin.', 'success', true, { label: 'Abrir WhatsApp do Admin', href: waUrl });
   };
 
   document.getElementById('btnSubLoja').onclick = async () => {
-    if (!perfil || perfil.role !== 'vendedor') {
-      showToast('Apenas vendedores podem solicitar loja.', 'danger');
-      return;
-    }
-
     const { data: pedidoExistente } = await supabase
       .from('pedidos_loja')
       .select('id,status')
@@ -918,59 +1159,84 @@ async function tabSubscricao(c) {
       .maybeSingle();
 
     if (pedidoExistente && ['pendente', 'aprovado'].includes((pedidoExistente.status || '').toLowerCase())) {
-      showToast('Já existe um pedido de loja em andamento.', 'danger');
+      showToast('Já existe um pedido de loja em andamento.', 'warning');
       return;
     }
 
-    const { data: lojaExistente } = await supabase.from('lojas').select('id,status').eq('vendedor_id', user.id).maybeSingle();
-
+    const { data: lojaExistente } = await supabase.from('lojas').select('id').eq('vendedor_id', user.id).maybeSingle();
     if (!lojaExistente) {
-      const { error: lojaError } = await supabase.from('lojas').insert({
+      await supabase.from('lojas').insert({
         vendedor_id: user.id,
         tipo: 'loja',
-        nome: `${perfil.nome || 'Loja'} em aprovação`,
-        descricao: 'Solicitação de criação de loja pendente de aprovação pelo admin.',
+        nome: `${perfil.nome || 'Loja'} Oficial`,
+        descricao: 'Loja em aprovação pelo Admin.',
         status: 'pendente'
       });
-
-      if (lojaError) {
-        console.warn('Erro ao criar a loja pendente:', lojaError);
-      }
     }
 
     const { error } = await supabase.from('pedidos_loja').insert({
       vendedor_id: user.id,
       status: 'pendente',
-      valor: 100
+      valor: Number(systemConfig.preco_loja_mzn || 100)
     });
 
     if (error) {
-      console.error('Erro ao registrar pedido de loja:', error);
-      showToast('Não foi possível registrar o pedido de loja: ' + error.message, 'danger');
+      showToast('Erro ao registrar pedido: ' + error.message, 'danger');
       return;
     }
-
-    const msg = encodeURIComponent(`Quero ativar a loja (vendedor: ${perfil.nome} - ${perfil.email}) - valor 100mt`);
-    window.open(`https://wa.me/${WHATSAPP_ADMIN}?text=${msg}`, '_blank');
-    showToast('Pedido de loja enviado ao admin.');
+    const waUrl = openAdminWhatsApp([
+      'Olá Admin! Pedido de ativação de loja no Dumbanengue-mz:',
+      `• Vendedor: ${perfil.email || perfil.nome}`
+    ].join('\n'));
+    showToast('Pedido de loja enviado ao Admin!', 'success', true, { label: 'Abrir WhatsApp do Admin', href: waUrl });
   };
 }
 
 async function tabEstatisticas(c) {
-  const { count: totalServ } = await supabase.from('servicos').select('*', { count: 'exact', head: true }).eq('vendedor_id', user.id);
-  const { count: totalProd } = await supabase.from('produtos').select('*', { count: 'exact', head: true }).eq('vendedor_id', user.id);
-  const { count: totalSol } = await supabase.from('solicitacoes').select('*', { count: 'exact', head: true }).eq('vendedor_id', user.id);
-  const { data: avals } = await supabase.from('avaliacoes').select('estrelas').eq('vendedor_id', user.id);
+  const [{ count: totalServ }, { count: totalProd }, { count: totalSol }, { data: avals }] = await Promise.all([
+    supabase.from('servicos').select('*', { count: 'exact', head: true }).eq('vendedor_id', user.id),
+    supabase.from('produtos').select('*', { count: 'exact', head: true }).eq('vendedor_id', user.id),
+    supabase.from('solicitacoes').select('*', { count: 'exact', head: true }).eq('vendedor_id', user.id),
+    supabase.from('avaliacoes').select('estrelas').eq('vendedor_id', user.id)
+  ]);
   const media = avals?.length ? (avals.reduce((a, b) => a + b.estrelas, 0) / avals.length).toFixed(1) : '—';
 
   c.innerHTML = `
-    <h5>Estatísticas</h5>
-    <div class="row g-3">
-      <div class="col-md-3"><div class="card text-center p-3"><h2>${totalServ || 0}</h2><small>Serviços</small></div></div>
-      <div class="col-md-3"><div class="card text-center p-3"><h2>${totalProd || 0}</h2><small>Produtos</small></div></div>
-      <div class="col-md-3"><div class="card text-center p-3"><h2>${totalSol || 0}</h2><small>Solicitações</small></div></div>
-      <div class="col-md-3"><div class="card text-center p-3"><h2>${media}★</h2><small>Avaliação</small></div></div>
+    <h5 class="mb-3">Estatísticas</h5>
+    <div class="row g-3 tab-animate">
+      <div class="col-md-3 col-6"><div class="card border-0 shadow-sm text-center p-3" style="border: 1px solid var(--border-hairline) !important;"><h2 class="tabular-nums mb-0">${totalServ || 0}</h2><small class="text-muted">Serviços</small></div></div>
+      <div class="col-md-3 col-6"><div class="card border-0 shadow-sm text-center p-3" style="border: 1px solid var(--border-hairline) !important;"><h2 class="tabular-nums mb-0">${totalProd || 0}</h2><small class="text-muted">Produtos</small></div></div>
+      <div class="col-md-3 col-6"><div class="card border-0 shadow-sm text-center p-3" style="border: 1px solid var(--border-hairline) !important;"><h2 class="tabular-nums mb-0">${totalSol || 0}</h2><small class="text-muted">Solicitações</small></div></div>
+      <div class="col-md-3 col-6"><div class="card border-0 shadow-sm text-center p-3" style="border: 1px solid var(--border-hairline) !important;"><h2 class="tabular-nums mb-0">${media}★</h2><small class="text-muted">Avaliação</small></div></div>
     </div>`;
 }
 
-render('perfil');
+async function initDashboard() {
+  const { data: { session } } = await supabase.auth.getSession();
+  if (!session) {
+    location.replace('login.html');
+    return;
+  }
+  user = session.user;
+
+  const ok = await carregarPerfil();
+  if (!ok) return;
+
+  document.querySelectorAll('#menu .dash-nav-btn').forEach(a => {
+    a.onclick = () => render(a.dataset.tab);
+  });
+
+  const btnSair = document.getElementById('btnSair');
+  if (btnSair) {
+    btnSair.onclick = async () => {
+      stopCourierGpsBroadcast();
+      await supabase.auth.signOut();
+      location.href = 'login.html';
+    };
+  }
+
+  const urlTab = new URLSearchParams(location.search).get('tab');
+  render(urlTab || 'perfil');
+}
+
+initDashboard();

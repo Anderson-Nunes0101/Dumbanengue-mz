@@ -1059,7 +1059,7 @@ async function renderUsers() {
   document.getElementById('conteudo').innerHTML = `
     <div class="d-flex justify-content-between align-items-center flex-wrap gap-2 mb-3">
       <h4 class="mb-0">Utilizadores (${data?.length || 0})</h4>
-      <div class="d-flex gap-2">
+      <div class="d-flex flex-wrap gap-2">
         <select id="filterRole" class="form-select form-select-sm" style="width:140px;">
           <option value="">Todos roles</option>
           <option value="cliente">Cliente</option>

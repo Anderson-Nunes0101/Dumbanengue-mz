@@ -46,7 +46,7 @@ function renderNav() {
   } else {
     el.innerHTML = `
       <a href="login.html" class="btn btn-outline-primary btn-sm">Entrar</a>
-      <a href="cadastro.html" class="btn btn-primary btn-sm">Criar conta</a>
+      <a href="cadastro.html" class="btn btn-primary btn-sm d-none d-sm-inline-flex">Criar conta</a>
     `;
   }
 }

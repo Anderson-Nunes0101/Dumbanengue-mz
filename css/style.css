@@ -745,3 +745,220 @@ body.admin-dark .modal-content {
     scroll-behavior: auto !important;
   }
 }
+
+/* =========================================================
+   RESPONSIVE LAYER — mobile first safety net (320px → 4K)
+   ========================================================= */
+:root { --nav-h: 58px; }
+
+html { -webkit-text-size-adjust: 100%; text-size-adjust: 100%; }
+body { overflow-x: clip; }
+img, video, canvas, svg, iframe { max-width: 100%; }
+.min-w-0 { min-width: 0 !important; }
+pre, code { overflow-wrap: anywhere; }
+.table-responsive { -webkit-overflow-scrolling: touch; }
+.table-responsive > .table { min-width: 560px; }
+.table td, .table th { vertical-align: middle; }
+
+/* Safe areas (notch / rounded corners) */
+.site-navbar, .admin-topbar {
+  padding-left: env(safe-area-inset-left, 0px);
+  padding-right: env(safe-area-inset-right, 0px);
+}
+footer { padding-bottom: calc(1.5rem + env(safe-area-inset-bottom, 0px)) !important; }
+
+/* Mobile menu (hamburger + drawer) — built by js/responsive.js */
+.nav-burger {
+  display: none;
+  align-items: center;
+  justify-content: center;
+  width: 40px;
+  height: 40px;
+  flex-shrink: 0;
+  border: 1px solid var(--border-hairline);
+  background: var(--surface);
+  color: var(--ink);
+  border-radius: var(--radius-sm);
+  font-size: 1.35rem;
+  line-height: 1;
+  cursor: pointer;
+  transition: background-color 160ms var(--ease-out), transform 150ms var(--ease-out);
+}
+.nav-burger:active { transform: scale(0.95); }
+.nav-burger:focus-visible { outline: 3px solid rgba(15, 118, 110, 0.35); outline-offset: 2px; }
+.mobile-drawer {
+  position: absolute;
+  left: 0;
+  right: 0;
+  top: 100%;
+  background: var(--surface);
+  border-bottom: 1px solid var(--border-hairline);
+  box-shadow: var(--shadow-lg);
+  padding: 0.5rem 1rem 1rem;
+  max-height: calc(100vh - var(--nav-h));
+  max-height: calc(100dvh - var(--nav-h));
+  overflow-y: auto;
+  overscroll-behavior: contain;
+  display: none;
+  z-index: 1029;
+}
+.mobile-drawer.open { display: block; animation: tabFadeIn 200ms var(--ease-out) both; }
+.mobile-drawer a {
+  display: flex;
+  align-items: center;
+  gap: 0.6rem;
+  padding: 0.85rem 0.5rem;
+  color: var(--ink);
+  text-decoration: none;
+  font-weight: 600;
+  border-bottom: 1px solid var(--border-hairline);
+}
+.mobile-drawer a:last-child { border-bottom: 0; }
+.mobile-drawer a:hover, .mobile-drawer a.active { color: var(--brand); }
+.mobile-drawer a .bi { font-size: 1.1rem; color: var(--brand); }
+.mobile-drawer .drawer-sep {
+  font-size: 0.72rem;
+  font-weight: 700;
+  letter-spacing: 0.06em;
+  text-transform: uppercase;
+  color: var(--ink-subtle);
+  padding: 0.9rem 0.5rem 0.2rem;
+}
+
+/* Filter / tab bars never overflow the screen */
+.segmented-bar { max-width: 100%; overflow-x: auto; scrollbar-width: none; -webkit-overflow-scrolling: touch; }
+.segmented-bar::-webkit-scrollbar { display: none; }
+
+/* Very wide screens */
+@media (min-width: 1600px) {
+  .container { max-width: 1480px; }
+}
+@media (min-width: 1920px) {
+  .container-fluid { max-width: 1900px; margin-inline: auto; }
+}
+
+/* Tablets & below (< lg): sidebars become horizontal tab strips, nav → drawer */
+@media (max-width: 991.98px) {
+  .nav-burger { display: inline-flex; }
+  .site-nav-links { display: none !important; }
+
+  .admin-sidebar, .dash-sidebar {
+    display: flex !important;
+    flex-direction: row;
+    align-items: stretch;
+    gap: 0.35rem;
+    overflow-x: auto;
+    -webkit-overflow-scrolling: touch;
+    scrollbar-width: none;
+    scroll-snap-type: x proximity;
+    padding: 0.4rem !important;
+    position: sticky !important;
+    top: calc(var(--nav-h) + 6px) !important;
+    z-index: 1010;
+    border-radius: var(--radius-md);
+  }
+  .dash-sidebar { background: var(--surface); box-shadow: var(--shadow-sm); }
+  .admin-sidebar::-webkit-scrollbar, .dash-sidebar::-webkit-scrollbar { display: none; }
+  body.admin-dark .admin-nav-btn, .dash-nav-btn {
+    width: auto;
+    flex: 0 0 auto;
+    white-space: nowrap;
+    gap: 0.6rem;
+    scroll-snap-align: center;
+    min-height: 42px;
+  }
+  .admin-sidebar hr, .dash-sidebar hr {
+    flex: 0 0 1px;
+    align-self: stretch;
+    width: 1px;
+    height: auto;
+    margin: 0.3rem 0.15rem !important;
+    border: 0;
+    background: currentColor;
+    opacity: 0.18;
+  }
+  /* order summary no longer sticks when stacked under the cart */
+  .col-lg-5 > .sticky-top, .col-lg-3 > .sticky-top { position: static !important; }
+}
+
+/* Tablets portrait & below */
+@media (max-width: 767.98px) {
+  h1, .h1 { font-size: clamp(1.6rem, 6vw, 2rem); }
+  h2, .h2 { font-size: clamp(1.35rem, 5vw, 1.7rem); }
+  h3, .h3 { font-size: clamp(1.2rem, 4.4vw, 1.45rem); }
+  h4, .h4 { font-size: clamp(1.1rem, 4vw, 1.3rem); }
+  main.container, main.container-fluid { padding-top: 1rem !important; padding-bottom: 1rem !important; }
+  .container, .container-fluid { --bs-gutter-x: 1.5rem; }
+
+  /* 16px inputs stop iOS from zooming the page on focus */
+  .form-control, .form-select, .form-control-sm, .form-select-sm, textarea { font-size: 16px !important; }
+
+  .store-cover-wrap { height: 170px; }
+  .store-identity-bar { padding: 1rem; }
+  .marketplace-hero-media { min-height: 200px; }
+  .marketplace-hero-caption { left: 1rem; right: 1rem; bottom: 1rem; }
+  .map-frame { height: clamp(240px, 42vh, 320px); }
+  .map-frame-lg { height: clamp(280px, 50vh, 380px); }
+  .tracking-stepper { grid-template-columns: repeat(auto-fit, minmax(92px, 1fr)); gap: 0.5rem; }
+  .timeline-list { padding-left: 1.25rem; }
+  .timeline-dot { left: -1.62rem; }
+  .market-card-body { padding: 0.95rem; }
+
+  /* flex rows that hold label + action wrap instead of squashing */
+  main .d-flex.justify-content-between:not(.flex-nowrap) { flex-wrap: wrap; gap: 0.5rem; }
+
+  /* admin / dashboard padding */
+  .admin-surface.p-4, .card-body.p-4, .card.p-4 { padding: 1rem !important; }
+  .admin-surface.p-3 { padding: 0.85rem !important; }
+  .table-responsive > .table { min-width: 520px; font-size: 0.88rem; }
+
+  /* Rastreio: the two-mode switch fills the row */
+  #modeTabs { display: flex; width: 100%; }
+  #modeTabs .segmented-btn { flex: 1 1 0; text-align: center; padding-inline: 0.5rem; }
+
+  /* Search + inline filters take the full width */
+  [style*="max-width:260px"], [style*="width:230px"], [style*="width:140px"] { width: 100% !important; max-width: 100% !important; }
+
+  /* Modals use the whole screen width with a small margin */
+  .modal-dialog { margin: 0.6rem; }
+  .modal-dialog:not(.modal-dialog-centered) { margin-top: 0.6rem; }
+  .modal-body { overflow-wrap: anywhere; }
+
+  /* Toasts stretch edge to edge under the navbar */
+  .toast-stack { left: 12px; right: 12px; top: calc(var(--nav-h) + 8px); max-width: none; }
+}
+
+/* Phones */
+@media (max-width: 575.98px) {
+  .navbar-brand { font-size: 1.02rem !important; }
+  .site-navbar .container, .admin-topbar .container-fluid { gap: 0.5rem !important; }
+  #navAuth, .site-navbar .container > div:last-child { gap: 0.35rem !important; }
+  .site-navbar .btn-sm, .admin-topbar .btn-sm { padding: 0.35rem 0.6rem; }
+  .auth-page { padding: 16px 12px; }
+  .auth-card .card-body, .auth-card { padding-left: 0.25rem; padding-right: 0.25rem; }
+  .segmented-btn { padding: 0.45rem 0.75rem; }
+  .btn-lg { padding: 0.6rem 1rem; font-size: 1rem; }
+  .fs-1 { font-size: 2rem !important; }
+  .fs-3 { font-size: 1.35rem !important; }
+  .store-monogram { width: 52px; height: 52px; font-size: 1.25rem; }
+  .vehicle-option { padding: 0.7rem; }
+  /* cart rows: photo + text on top, qty controls below */
+  #cartItems .d-flex.align-items-center.flex-wrap > .d-flex:last-child { width: 100%; justify-content: flex-end; }
+}
+@media (max-width: 399.98px) {
+  .site-navbar .navbar-brand span { display: none; }
+  .site-navbar .navbar-brand i { font-size: 1.4rem; }
+}
+
+/* Touch devices: comfortable tap targets */
+@media (pointer: coarse) {
+  .btn-sm, .form-select-sm, .form-control-sm { min-height: 40px; }
+  .btn-close { padding: 0.9rem; }
+  .site-nav-link, .dash-nav-btn, .admin-nav-btn { min-height: 42px; }
+}
+
+/* Landscape phones: keep sticky chrome from eating the screen */
+@media (max-height: 480px) and (orientation: landscape) {
+  .map-frame, .map-frame-lg { height: 70vh; }
+  .mobile-drawer { max-height: calc(100vh - var(--nav-h) - 8px); }
+}

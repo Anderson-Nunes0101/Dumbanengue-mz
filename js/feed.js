@@ -66,10 +66,9 @@ function renderNav() {
   const el = document.getElementById('navAuth');
   if (user) {
     el.innerHTML = `
-      <a href="rastreio.html" class="btn btn-outline-secondary btn-sm d-md-none"><i class="bi bi-geo-alt"></i></a>
-      <a href="dashboard.html" class="btn btn-outline-primary btn-sm"><i class="bi bi-speedometer2 me-1"></i>Dashboard</a>
+      <a href="dashboard.html" class="btn btn-outline-primary btn-sm"><i class="bi bi-speedometer2"></i><span class="d-none d-sm-inline ms-1">Dashboard</span></a>
       <a href="carrinho.html" class="btn btn-primary btn-sm position-relative">
-        <i class="bi bi-cart3 me-1"></i>Carrinho
+        <i class="bi bi-cart3"></i><span class="d-none d-sm-inline ms-1">Carrinho</span>
         <span id="cartCount" class="ms-1 tabular-nums">0</span>
       </a>
       <button class="btn btn-outline-secondary btn-sm" id="btnSair" title="Sair"><i class="bi bi-box-arrow-right"></i></button>`;
@@ -80,7 +79,7 @@ function renderNav() {
   } else {
     el.innerHTML = `
       <a href="login.html" class="btn btn-outline-primary btn-sm">Entrar</a>
-      <a href="cadastro.html" class="btn btn-primary btn-sm">Cadastrar</a>
+      <a href="cadastro.html" class="btn btn-primary btn-sm d-none d-sm-inline-flex">Cadastrar</a>
       <a href="carrinho.html" class="btn btn-outline-secondary btn-sm">
         <i class="bi bi-cart3 me-1"></i><span id="cartCount" class="tabular-nums">0</span>
       </a>`;

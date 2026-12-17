@@ -7,6 +7,7 @@ import {
   showToast,
   getSystemConfig,
   getStatusMeta,
+  isCanceledStatus,
   getUserNotifications,
   safeQuery,
   fetchProductsMapForItems,
@@ -367,7 +368,7 @@ async function renderPedidosCompras() {
           </div>
           <div class="d-flex justify-content-between align-items-center flex-wrap gap-2 mt-3 pt-2 border-top border-secondary border-opacity-25">
             <strong class="tabular-nums text-success">Total: ${formatMoney(calc.hasUnavailable ? calc.newTotal : (decMeta?.decision === 'mantido_atualizado' && decMeta?.new_total !== undefined ? decMeta.new_total : c.valor_total))}</strong>
-            <a href="rastreio.html?codigo=${encodeURIComponent(code)}" target="_blank" class="btn btn-sm btn-outline-light">Abrir Rastreio</a>
+            ${!isCanceledStatus(st) ? `<a href="rastreio.html?codigo=${encodeURIComponent(code)}" target="_blank" class="btn btn-sm btn-outline-light">Abrir Rastreio</a>` : '<span class="small text-secondary">Cancelado — sem rastreio</span>'}
           </div>
         </div>`;
     }).join('') || '<p class="text-secondary">Nenhum pedido encontrado.</p>';
@@ -417,7 +418,7 @@ async function renderSolicitacoesServicos() {
             Cliente: ${escapeHtml(s.profiles?.nome || '—')} → Prestador: ${escapeHtml(s.vendedor?.nome || '—')} · ${formatDate(s.criado_em)}
           </div>
           ${s.observacoes ? `<div class="small text-secondary mb-2">Obs: ${escapeHtml(s.observacoes)}</div>` : ''}
-          <a href="rastreio.html?codigo=${encodeURIComponent(code)}" target="_blank" class="btn btn-sm btn-outline-light">Ver Rastreio</a>
+          ${!isCanceledStatus(s.status) ? `<a href="rastreio.html?codigo=${encodeURIComponent(code)}" target="_blank" class="btn btn-sm btn-outline-light">Ver Rastreio</a>` : '<span class="small text-secondary">Cancelado — sem rastreio</span>'}
         </div>`;
     }).join('') || '<p class="text-secondary">Nenhuma solicitação encontrada.</p>';
   }
@@ -456,7 +457,9 @@ async function renderFretesAoVivo() {
         <div class="admin-surface p-3">
           <h6 class="mb-3">Fretes Registados (${fretes?.length || 0})</h6>
           <div style="max-height: 430px; overflow:auto;">
-            ${(fretes || []).length ? fretes.map(f => `
+            ${(fretes || []).length ? fretes.map(f => {
+              const canceled = isCanceledStatus(f.status);
+              return `
               <div class="border border-secondary border-opacity-25 rounded-3 p-3 mb-2">
                 <div class="d-flex justify-content-between align-items-start gap-2 mb-1">
                   <div>
@@ -466,17 +469,20 @@ async function renderFretesAoVivo() {
                   </div>
                   ${statusPill(f.status)}
                 </div>
-                <div class="d-flex gap-2 flex-wrap mt-2">
-                  <button class="btn btn-sm btn-outline-light btnStaffViewMap" data-id="${f.id}">Ver no Mapa</button>
-                  <a href="rastreio.html?codigo=${encodeURIComponent(f.codigo_rastreio)}" target="_blank" class="btn btn-sm btn-outline-info">Rastreio ao Vivo</a>
-                </div>
-              </div>`).join('') : '<p class="text-secondary small">Sem fretes registados.</p>'}
+                ${canceled
+                  ? '<div class="small text-secondary mt-2">Cancelado — sem rastreio</div>'
+                  : `<div class="d-flex gap-2 flex-wrap mt-2">
+                      <button class="btn btn-sm btn-outline-light btnStaffViewMap" data-id="${f.id}">Ver no Mapa</button>
+                      <a href="rastreio.html?codigo=${encodeURIComponent(f.codigo_rastreio)}" target="_blank" class="btn btn-sm btn-outline-info">Rastreio ao Vivo</a>
+                    </div>`}
+              </div>`;
+            }).join('') : '<p class="text-secondary small">Sem fretes registados.</p>'}
           </div>
         </div>
       </div>
     </div>`;
 
-  const first = (fretes || [])[0];
+  const first = (fretes || []).find(f => !isCanceledStatus(f.status));
   if (first) {
     document.getElementById('staffMapTitle').textContent = first.codigo_rastreio;
     await createLiveTrackerMap('staffFreteMap', first);

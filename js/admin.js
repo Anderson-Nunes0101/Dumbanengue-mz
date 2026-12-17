@@ -13,6 +13,7 @@ import {
   createNotification,
   getUserNotifications,
   getStatusMeta,
+  isCanceledStatus,
   safeQuery,
   safeUpdate,
   fetchProductsMapForItems,
@@ -859,7 +860,9 @@ async function renderFretes() {
         <div class="admin-surface p-3">
           <h6 class="mb-3">Fretes Registados (${fretes?.length || 0})</h6>
           <div style="max-height: 430px; overflow:auto;">
-            ${(fretes || []).length ? fretes.map(f => `
+            ${(fretes || []).length ? fretes.map(f => {
+              const canceled = isCanceledStatus(f.status);
+              return `
               <div class="border border-secondary border-opacity-25 rounded-3 p-3 mb-2">
                 <div class="d-flex justify-content-between align-items-start gap-2 mb-1">
                   <div>
@@ -869,14 +872,17 @@ async function renderFretes() {
                   </div>
                   ${statusPill(f.status)}
                 </div>
-                <div class="d-flex gap-1 flex-wrap mt-2">
-                  <button class="btn btn-sm btn-outline-light btnViewMap" data-id="${f.id}">Ver Mapa</button>
-                  <button class="btn btn-sm btn-outline-info btnAssignDriver" data-id="${f.id}">Motorista</button>
-                  <button class="btn btn-sm btn-primary btnSimRoute" data-id="${f.id}">Simular Rota </button>
-                  <button class="btn btn-sm btn-outline-success btnBroadcastGps" data-id="${f.id}">Meu GPS</button>
-                  <a href="rastreio.html?codigo=${encodeURIComponent(f.codigo_rastreio)}" target="_blank" class="btn btn-sm btn-outline-secondary">Link Cliente</a>
-                </div>
-              </div>`).join('') : '<p class="text-secondary small">Sem fretes registados ainda. Execute supabase_migration.sql se ainda não criou a tabela fretes.</p>'}
+                ${canceled
+                  ? '<div class="small text-secondary mt-2">Frete cancelado — rastreio desativado.</div>'
+                  : `<div class="d-flex gap-1 flex-wrap mt-2">
+                      <button class="btn btn-sm btn-outline-light btnViewMap" data-id="${f.id}">Ver Mapa</button>
+                      <button class="btn btn-sm btn-outline-info btnAssignDriver" data-id="${f.id}">Motorista</button>
+                      <button class="btn btn-sm btn-primary btnSimRoute" data-id="${f.id}">Simular Rota </button>
+                      <button class="btn btn-sm btn-outline-success btnBroadcastGps" data-id="${f.id}">Meu GPS</button>
+                      <a href="rastreio.html?codigo=${encodeURIComponent(f.codigo_rastreio)}" target="_blank" class="btn btn-sm btn-outline-secondary">Link Cliente</a>
+                    </div>`}
+              </div>`;
+            }).join('') : '<p class="text-secondary small">Sem fretes registados ainda. Execute supabase_migration.sql se ainda não criou a tabela fretes.</p>'}
           </div>
         </div>
       </div>
@@ -884,7 +890,7 @@ async function renderFretes() {
   `;
 
   let currentTracker = null;
-  const first = (fretes || [])[0];
+  const first = (fretes || []).find(f => !isCanceledStatus(f.status));
   if (first) {
     document.getElementById('adminMapTitle').textContent = first.codigo_rastreio;
     currentTracker = await createLiveTrackerMap('adminFreteMap', first);
@@ -1258,7 +1264,7 @@ async function renderCompras() {
             <strong class="tabular-nums text-success">Total: ${formatMoney(calc.hasUnavailable ? calc.newTotal : (clientDec === 'mantido_atualizado' && decMeta?.new_total !== undefined ? decMeta.new_total : c.valor_total))}</strong>
             <div class="d-flex gap-2 flex-wrap">
               ${['pendente', 'aguardando_aprovacao'].includes(String(st).toLowerCase()) ? `<button class="btn btn-sm btn-success btnAprovarCompra" data-id="${c.id}" data-code="${escapeHtml(code)}" data-cli="${c.cliente_id}" data-vend="${c.vendedor_id || ''}">Aprovar &amp; Liberar</button>` : ''}
-              <a href="rastreio.html?codigo=${encodeURIComponent(code)}" target="_blank" class="btn btn-sm btn-outline-light">Rastreio</a>
+              ${!isCanceledStatus(st) ? `<a href="rastreio.html?codigo=${encodeURIComponent(code)}" target="_blank" class="btn btn-sm btn-outline-light">Rastreio</a>` : ''}
               ${!['recusada', 'recusado', 'cancelado', 'entregue', 'concluida'].includes(String(st).toLowerCase()) ? `<button class="btn btn-sm btn-outline-danger btnRecusarCompra" data-id="${c.id}" data-code="${escapeHtml(code)}" data-cli="${c.cliente_id || ''}">Recusar</button>` : ''}
             </div>
           </div>
@@ -1559,7 +1565,7 @@ async function renderSolicitacoes() {
             ${['pendente', 'aguardando_aprovacao'].includes(String(s.status || '').toLowerCase()) ? `<button class="btn btn-sm btn-success btnSolAprov" data-id="${s.id}" data-code="${escapeHtml(code)}" data-cli="${s.cliente_id || ''}" data-vend="${s.vendedor_id || ''}">Aprovar &amp; Liberar ao Vendedor</button>` : ''}
             ${!['recusada', 'recusado', 'cancelado', 'concluida'].includes(String(s.status || '').toLowerCase()) ? `<button class="btn btn-sm btn-outline-danger btnSolRecusar" data-id="${s.id}" data-code="${escapeHtml(code)}" data-cli="${s.cliente_id || ''}">Recusar</button>` : ''}
             ${!['recusada', 'recusado', 'cancelado', 'concluida'].includes(String(s.status || '').toLowerCase()) ? `<button class="btn btn-sm btn-primary btnSolConcluir" data-id="${s.id}" data-code="${escapeHtml(code)}">Concluir</button>` : ''}
-            <a href="rastreio.html?codigo=${encodeURIComponent(code)}" target="_blank" class="btn btn-sm btn-outline-light">Rastreio</a>
+            ${!isCanceledStatus(s.status) ? `<a href="rastreio.html?codigo=${encodeURIComponent(code)}" target="_blank" class="btn btn-sm btn-outline-light">Rastreio</a>` : ''}
           </div>
         </div>`;
     }).join('') || '<p class="text-secondary">Sem solicitações.</p>'}`;

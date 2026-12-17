@@ -18,6 +18,7 @@ import {
   isPurchaseVisibleToSeller,
   isServiceVisibleToSeller,
   getStatusMeta,
+  isCanceledStatus,
   getSystemConfig,
   safeQuery,
   safeUpdate,
@@ -772,7 +773,7 @@ async function tabSolicitacoes(c) {
                   ${st === 'aceita' ? `<button class="btn btn-sm btn-primary btnStart" data-id="${s.id}" data-code="${escapeHtml(code)}" data-cli="${s.cliente_id}">Iniciar / A Caminho</button>` : ''}
                   ${['aceita', 'em_andamento'].includes(st) ? `<button class="btn btn-sm btn-success btnComplete" data-id="${s.id}" data-code="${escapeHtml(code)}" data-cli="${s.cliente_id}">Concluir Serviço</button>` : ''}
                   ${st === 'aprovado_admin' ? `<button class="btn btn-sm btn-outline-danger btnReject" data-id="${s.id}" data-code="${escapeHtml(code)}" data-cli="${s.cliente_id}">Recusar</button>` : ''}
-                  <a href="rastreio.html?codigo=${encodeURIComponent(code)}" class="btn btn-sm btn-outline-secondary ms-auto"><i class="bi bi-geo-alt me-1"></i>Rastreio</a>
+                  ${!isCanceledStatus(st) ? `<a href="rastreio.html?codigo=${encodeURIComponent(code)}" class="btn btn-sm btn-outline-secondary ms-auto"><i class="bi bi-geo-alt me-1"></i>Rastreio</a>` : ''}
                 </div>
               </div>
             </div>`;
@@ -867,7 +868,7 @@ async function tabSolicitacoes(c) {
           </div>
           <div class="small text-muted mb-3">Prestador: ${escapeHtml(solicitacao.profiles?.nome || '—')}</div>
           <div class="d-flex gap-2 flex-wrap">
-            <a href="rastreio.html?codigo=${encodeURIComponent(code)}" class="btn btn-sm btn-outline-primary"><i class="bi bi-geo-alt me-1"></i>Acompanhar Status &amp; Rastreio</a>
+            ${!isCanceledStatus(solicitacao.status) ? `<a href="rastreio.html?codigo=${encodeURIComponent(code)}" class="btn btn-sm btn-outline-primary"><i class="bi bi-geo-alt me-1"></i>Acompanhar Status &amp; Rastreio</a>` : '<span class="small text-muted">Solicitação cancelada — sem rastreio</span>'}
             ${['aceita', 'em_andamento'].includes(solicitacao.status) ? `<button class="btn btn-sm btn-success btnConcluir" data-id="${solicitacao.id}" data-code="${escapeHtml(code)}">Confirmar Conclusão</button>` : ''}
           </div>
           ${avaliacaoHtml}
@@ -1106,9 +1107,9 @@ async function tabCompras(c) {
               ${isSellerOrder && status === 'aprovado' && !calc.hasUnavailable ? `<button class="btn btn-sm btn-primary btnOrderStage" data-id="${compra.id}" data-code="${escapeHtml(code)}" data-cli="${compra.cliente_id}" data-stage="em_preparacao">Preparar Pedido</button>` : ''}
               ${isSellerOrder && status === 'em_preparacao' && !calc.hasUnavailable ? `<button class="btn btn-sm btn-primary btnOrderStage" data-id="${compra.id}" data-code="${escapeHtml(code)}" data-cli="${compra.cliente_id}" data-stage="em_transito">Enviar / Em Trânsito</button>` : ''}
               ${isSellerOrder && status === 'em_transito' && !calc.hasUnavailable ? `<button class="btn btn-sm btn-success btnOrderStage" data-id="${compra.id}" data-code="${escapeHtml(code)}" data-cli="${compra.cliente_id}" data-stage="entregue">Confirmar Entrega</button>` : ''}
-              <a href="rastreio.html?codigo=${encodeURIComponent(code)}" class="btn btn-sm btn-outline-primary">
-                <i class="bi bi-geo-alt me-1"></i>Rastrear Encomenda
-              </a>
+              ${!isCanceledStatus(status)
+                ? `<a href="rastreio.html?codigo=${encodeURIComponent(code)}" class="btn btn-sm btn-outline-primary"><i class="bi bi-geo-alt me-1"></i>Rastrear Encomenda</a>`
+                : '<span class="small text-muted align-self-center">Pedido cancelado — rastreio desativado</span>'}
             </div>
           </div>
         </div>
@@ -1397,7 +1398,8 @@ async function tabFretes(c) {
     </div>
     <div class="tab-animate">
       ${visible.length ? visible.map(f => {
-        const canTransmit = (f.vendedor_id === user.id || f.entregador_id === user.id) && f.aprovado_admin && f.status !== 'entregue';
+        const canceled = isCanceledStatus(f.status);
+        const canTransmit = (f.vendedor_id === user.id || f.entregador_id === user.id) && f.aprovado_admin && f.status !== 'entregue' && !canceled;
         const isBroadcasting = broadcastingFreightId === f.id;
         return `
           <div class="card border-0 shadow-sm mb-3" style="border: 1px solid var(--border-hairline) !important;">
@@ -1422,9 +1424,9 @@ async function tabFretes(c) {
                     <button class="btn btn-sm ${isBroadcasting ? 'btn-danger' : 'btn-outline-success'} btnGpsStream" data-id="${f.id}">
                       <i class="bi bi-broadcast me-1"></i>${isBroadcasting ? 'Parar GPS ao Vivo' : 'Transmitir GPS ao Vivo'}
                     </button>` : ''}
-                  <a href="rastreio.html?codigo=${encodeURIComponent(f.codigo_rastreio)}" class="btn btn-sm btn-primary">
-                    <i class="bi bi-map me-1"></i>Abrir Mapa ao Vivo
-                  </a>
+                  ${!canceled
+                    ? `<a href="rastreio.html?codigo=${encodeURIComponent(f.codigo_rastreio)}" class="btn btn-sm btn-primary"><i class="bi bi-map me-1"></i>Abrir Mapa ao Vivo</a>`
+                    : '<span class="small text-muted align-self-center">Cancelado — sem rastreio</span>'}
                 </div>
               </div>
             </div>

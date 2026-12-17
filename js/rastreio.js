@@ -14,6 +14,7 @@ import {
   notifyAllAdmins,
   writeSystemLog,
   getStatusMeta,
+  isCanceledStatus,
   safeInsert,
   safeQuery,
   safeUpdate,
@@ -118,13 +119,40 @@ async function lookupCode(codigo) {
     return;
   }
 
-  const compraStateMaps = compra ? await getOrderStateMaps([clean]) : { availMap: new Map(), decisionMap: new Map() };
+  let linkedCompra = compra;
+  if (!linkedCompra && frete?.compra_id) {
+    const c2 = await safeQuery(supabase.from('compras').select('id, codigo_rastreio, status, status_rastreio, cliente_decisao').eq('id', frete.compra_id).maybeSingle(), { data: null });
+    linkedCompra = c2?.data || null;
+  }
+
+  const compraCodeForState = linkedCompra?.codigo_rastreio || clean;
+  const compraStateMaps = linkedCompra ? await getOrderStateMaps([compraCodeForState]) : { availMap: new Map(), decisionMap: new Map() };
   const mainRecord = frete || compra || solicitacao || events[0];
+  const effectiveCompraStatus = linkedCompra ? getEffectiveOrderStatus(linkedCompra, compraStateMaps.decisionMap) : null;
   const currentStatus = compra
-    ? getEffectiveOrderStatus(compra, compraStateMaps.decisionMap)
-    : (frete?.status || solicitacao?.status || events[0]?.status || 'pendente');
+    ? effectiveCompraStatus
+    : (isCanceledStatus(effectiveCompraStatus) ? 'cancelado' : (frete?.status || solicitacao?.status || events[0]?.status || 'pendente'));
   const meta = getStatusMeta(currentStatus);
   const isRejected = ['recusada', 'recusado', 'cancelado'].includes(String(currentStatus).toLowerCase());
+
+  if (isCanceledStatus(currentStatus) || isCanceledStatus(frete?.status) || isCanceledStatus(solicitacao?.status) || isCanceledStatus(effectiveCompraStatus)) {
+    if (liveChannel) {
+      supabase.removeChannel(liveChannel);
+      liveChannel = null;
+    }
+    container.innerHTML = `
+      <div class="card border-0 shadow-sm mb-4 tab-animate" style="border: 1px solid var(--border-hairline) !important; border-radius: var(--radius-lg);">
+        <div class="card-body p-4 text-center">
+          <span class="status-label danger mb-2"><i class="bi bi-x-circle-fill"></i>Cancelado</span>
+          <h5 class="mb-2">Rastreamento indisponível</h5>
+          <p class="text-muted small mb-3">
+            O pedido <strong class="tabular-nums">${escapeHtml(clean)}</strong> foi cancelado e já não pode ser rastreado.
+          </p>
+          <a href="dashboard.html?tab=compras" class="btn btn-outline-primary btn-sm">Voltar às Minhas Compras</a>
+        </div>
+      </div>`;
+    return;
+  }
 
   const steps = [
     { label: 'Pedido Criado', icon: 'bi-receipt' },
@@ -426,6 +454,9 @@ async function loadMyOrders() {
     safeQuery(supabase.from('fretes').select('*').eq('cliente_id', currentUser.id).order('criado_em', { ascending: false }).limit(10), { data: [] })
   ]);
 
+  const compraCodes = (compras || []).map(c => c.codigo_rastreio || `CMP-${c.id}`);
+  const { decisionMap } = await getOrderStateMaps(compraCodes);
+
   const combined = [
     ...(fretes || []).map(f => ({
       codigo: f.codigo_rastreio,
@@ -438,7 +469,7 @@ async function loadMyOrders() {
     ...(compras || []).map(c => ({
       codigo: c.codigo_rastreio || `CMP-${c.id}`,
       titulo: `Encomenda de Produtos #${c.id}`,
-      status: c.status_rastreio || c.status,
+      status: getEffectiveOrderStatus(c, decisionMap),
       valor: c.valor_total,
       data: c.criado_em,
       tipo: 'Produto'
@@ -462,6 +493,7 @@ async function loadMyOrders() {
     <div class="row g-3">
       ${combined.map(item => {
         const meta = getStatusMeta(item.status);
+        const canceled = isCanceledStatus(item.status);
         return `
           <div class="col-md-6">
             <div class="card border-0 shadow-sm h-100" style="border: 1px solid var(--border-hairline) !important;">
@@ -476,9 +508,9 @@ async function loadMyOrders() {
                 </div>
                 <div class="d-flex justify-content-between align-items-center pt-2 border-top">
                   <span class="tabular-nums fw-semibold text-primary">${item.valor ? formatMoney(item.valor) : 'Serviço'}</span>
-                  <button type="button" class="btn btn-sm btn-outline-primary btnTrackItem" data-code="${escapeHtml(item.codigo)}">
-                    <i class="bi bi-geo-alt me-1"></i>Rastrear
-                  </button>
+                  ${canceled
+                    ? '<span class="small text-muted">Cancelado — sem rastreio</span>'
+                    : `<button type="button" class="btn btn-sm btn-outline-primary btnTrackItem" data-code="${escapeHtml(item.codigo)}"><i class="bi bi-geo-alt me-1"></i>Rastrear</button>`}
                 </div>
               </div>
             </div>

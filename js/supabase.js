@@ -536,6 +536,10 @@ export function getStatusMeta(status) {
   return map[s] || { label: status || 'Pendente', cls: 'neutral', icon: 'bi-dot', step: 0 };
 }
 
+export function isCanceledStatus(status) {
+  return ['cancelado', 'cancelada'].includes(String(status || '').toLowerCase());
+}
+
 export async function getUserLocation() {
   const tryGeo = options =>
     new Promise((resolve, reject) => {

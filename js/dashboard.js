@@ -25,10 +25,12 @@ import {
   getUserLocation,
   fetchProductsMapForItems,
   extractProductThumb,
-  getOrderAvailabilityMap,
+  getOrderStateMaps,
   resolveOrderItemsWithAvailability,
+  getEffectiveOrderStatus,
   recalculateOrderTotals,
   setOrderItemAvailability,
+  recordOrderClientDecision,
   isStaffUser
 } from './supabase.js';
 import { startCourierGpsBroadcast, stopCourierGpsBroadcast } from './frete.js';
@@ -983,23 +985,29 @@ async function tabCompras(c) {
 
   const allItems = filtered.flatMap(cm => cm.itens_compra || []);
   const allCodes = filtered.map(cm => cm.codigo_rastreio || `CMP-${cm.id}`);
-  const [prodMap, availMap] = await Promise.all([
+  const [prodMap, stateMaps] = await Promise.all([
     fetchProductsMapForItems(allItems),
-    getOrderAvailabilityMap(allCodes)
+    getOrderStateMaps(allCodes)
   ]);
+  const { availMap, decisionMap } = stateMaps;
 
   const taxaPercent = Number(systemConfig.taxa_plataforma_percent ?? 10);
   const orderCtxMap = new Map();
 
   const rows = filtered.map(compra => {
     const isSellerOrder = compra.vendedor_id === user.id && compra.cliente_id !== user.id;
-    const status = String(compra.status_rastreio || compra.status || 'pendente').toLowerCase();
+    const status = getEffectiveOrderStatus(compra, decisionMap);
     const code = compra.codigo_rastreio || `CMP-${compra.id}`;
-    const itemsWithAvail = resolveOrderItemsWithAvailability(compra, availMap);
+    const itemsWithAvail = resolveOrderItemsWithAvailability(compra, availMap, decisionMap);
     const calc = recalculateOrderTotals(compra, itemsWithAvail, taxaPercent);
-    orderCtxMap.set(String(compra.id), { compra, itemsWithAvail, calc, isSellerOrder });
+    const clientDecision = compra.cliente_decisao || decisionMap.get(code)?.decision || null;
+    orderCtxMap.set(String(compra.id), { compra, itemsWithAvail, calc, isSellerOrder, clientDecision });
 
-    const displayTotal = calc.hasUnavailable ? calc.newTotal : Number(compra.valor_total || calc.newTotal);
+    const displayTotal = calc.hasUnavailable
+      ? calc.newTotal
+      : (clientDecision === 'mantido_atualizado' && decisionMap.get(code)?.new_total !== undefined
+        ? Number(decisionMap.get(code).new_total)
+        : Number(compra.valor_total || calc.newTotal));
     const partner = isSellerOrder ? (compra.cliente?.nome || 'Cliente') : (compra.vendedor?.nome || 'Vendedor');
     const isClosed = ['recusada', 'recusado', 'cancelado', 'entregue', 'concluida'].includes(status);
     const canSellerToggleAvail = isSellerOrder && !isClosed;
@@ -1138,7 +1146,7 @@ async function tabCompras(c) {
       const nextAvail = btn.dataset.avail === 'true';
       const code = compra.codigo_rastreio || `CMP-${compra.id}`;
 
-      await setOrderItemAvailability({
+      const trackRes = await setOrderItemAvailability({
         compra,
         item: targetItem,
         disponivel: nextAvail,
@@ -1189,11 +1197,15 @@ async function tabCompras(c) {
 
       await writeSystemLog(user.id, 'Disponibilidade de Produto Atualizada', `${code}: ${targetItem.nome} -> ${nextAvail ? 'Disponível' : 'Indisponível'} (Total: ${formatMoney(newCalc.newTotal)})`);
 
-      showToast(
-        nextAvail ? 'Produto marcado como disponível!' : 'Produto marcado como indisponível. Cliente e Admin notificados!',
-        nextAvail ? 'success' : 'warning',
-        true
-      );
+      if (trackRes && !trackRes.remoteSaved) {
+        showToast('Aviso: não foi possível sincronizar no banco de dados remoto. Verifique as permissões RLS.', 'warning');
+      } else {
+        showToast(
+          nextAvail ? 'Produto marcado como disponível!' : 'Produto marcado como indisponível. Cliente e Admin notificados!',
+          nextAvail ? 'success' : 'warning',
+          true
+        );
+      }
       tabCompras(c);
     };
   });
@@ -1208,12 +1220,13 @@ async function tabCompras(c) {
       const code = compra.codigo_rastreio || `CMP-${compra.id}`;
       const removedNames = calc.unavailableItems.map(i => i.nome).join(', ');
 
-      // Eliminate unavailable products from itens_compra
+      // 1. Try deleting unavailable products from itens_compra
       for (const unItem of calc.unavailableItems) {
         await safeQuery(supabase.from('itens_compra').delete().eq('id', unItem.id));
       }
 
-      const res = await safeUpdate(
+      // 2. Try updating compras totals/status natively
+      await safeUpdate(
         'compras',
         compra.id,
         {
@@ -1226,24 +1239,19 @@ async function tabCompras(c) {
         },
         [
           { valor_total: calc.newTotal, taxa: calc.newTaxa, status: 'aprovado', status_rastreio: 'aprovado' },
-          { valor_total: calc.newTotal, taxa: calc.newTaxa, status: 'aprovado' }
+          { valor_total: calc.newTotal, taxa: calc.newTaxa, status: 'aprovado' },
+          { valor_total: calc.newTotal, taxa: calc.newTaxa }
         ]
       );
 
-      if (res.error) {
-        showToast('Erro ao atualizar pedido: ' + res.error.message, 'danger');
-        btn.disabled = false;
-        return;
-      }
-
-      await recordTrackingEvent({
-        codigo_rastreio: code,
-        tipo_referencia: 'compra',
-        referencia_id: compra.id,
-        status: 'aprovado',
-        titulo: 'Cliente manteve pedido atualizado com produtos disponíveis',
-        descricao: `Removidos: ${removedNames}. Novo total: ${formatMoney(calc.newTotal)}.`,
-        ator_id: user.id
+      // 3. Always record authoritative client_decision event in Supabase
+      await recordOrderClientDecision({
+        compra,
+        decision: 'mantido_atualizado',
+        removedItems: calc.unavailableItems,
+        newTotal: calc.newTotal,
+        newTaxa: calc.newTaxa,
+        actorId: user.id
       });
 
       if (compra.vendedor_id) {
@@ -1279,7 +1287,7 @@ async function tabCompras(c) {
       const code = compra.codigo_rastreio || `CMP-${compra.id}`;
       const unNames = calc.unavailableItems.map(i => i.nome).join(', ');
 
-      const res = await safeUpdate(
+      await safeUpdate(
         'compras',
         compra.id,
         {
@@ -1290,26 +1298,20 @@ async function tabCompras(c) {
         },
         [
           { status: 'cancelado', status_rastreio: 'cancelado' },
-          { status: 'cancelado' }
+          { status: 'cancelado' },
+          { status: 'recusada' }
         ]
       );
 
-      if (res.error) {
-        showToast('Erro ao cancelar pedido: ' + res.error.message, 'danger');
-        btn.disabled = false;
-        return;
-      }
-
       await safeQuery(supabase.from('fretes').update({ status: 'cancelado' }).eq('compra_id', compra.id));
 
-      await recordTrackingEvent({
-        codigo_rastreio: code,
-        tipo_referencia: 'compra',
-        referencia_id: compra.id,
-        status: 'cancelado',
-        titulo: 'Pedido cancelado pelo cliente após indisponibilidade',
-        descricao: unNames ? `Itens indisponíveis: ${unNames}` : '',
-        ator_id: user.id
+      await recordOrderClientDecision({
+        compra,
+        decision: 'cancelado',
+        removedItems: calc.unavailableItems,
+        newTotal: 0,
+        newTaxa: 0,
+        actorId: user.id
       });
 
       if (compra.vendedor_id) {

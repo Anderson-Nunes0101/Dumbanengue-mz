@@ -17,8 +17,9 @@ import {
   safeUpdate,
   fetchProductsMapForItems,
   extractProductThumb,
-  getOrderAvailabilityMap,
+  getOrderStateMaps,
   resolveOrderItemsWithAvailability,
+  getEffectiveOrderStatus,
   recalculateOrderTotals,
   registerStaffMarker,
   getStaffDirectoryMap,
@@ -88,11 +89,11 @@ async function refreshAdminNotifBadge() {
   } catch { /* ignore */ }
 }
 
-function openOrderCartAdminModal(compra, prodMap, availMap, taxaPercent = 10) {
+function openOrderCartAdminModal(compra, prodMap, availMap, taxaPercent = 10, decisionMap = new Map()) {
   const code = compra.codigo_rastreio || `CMP-${compra.id}`;
-  const itemsWithAvail = resolveOrderItemsWithAvailability(compra, availMap);
+  const itemsWithAvail = resolveOrderItemsWithAvailability(compra, availMap, decisionMap);
   const calc = recalculateOrderTotals(compra, itemsWithAvail, taxaPercent);
-  const status = String(compra.status_rastreio || compra.status || 'pendente');
+  const status = getEffectiveOrderStatus(compra, decisionMap);
 
   const bodyHtml = `
     <div class="d-flex justify-content-between align-items-start flex-wrap gap-2 mb-3 pb-2 border-bottom border-secondary border-opacity-25">
@@ -411,10 +412,11 @@ async function renderAprovacoes() {
   const staffPend = (staffReqs || []).filter(r => r.status === 'pendente');
   const allItems = (comprasPend || []).flatMap(c => c.itens_compra || []);
   const allCodes = (comprasPend || []).map(c => c.codigo_rastreio || `CMP-${c.id}`);
-  const [prodMap, availMap] = await Promise.all([
+  const [prodMap, stateMaps] = await Promise.all([
     fetchProductsMapForItems(allItems),
-    getOrderAvailabilityMap(allCodes)
+    getOrderStateMaps(allCodes)
   ]);
+  const { availMap, decisionMap } = stateMaps;
   const taxaPercent = Number(cfg.taxa_plataforma_percent ?? 10);
 
   const total = (comprasPend?.length || 0) + (solsPend?.length || 0) + (fretesPend?.length || 0);
@@ -527,7 +529,7 @@ async function renderAprovacoes() {
 
   document.querySelectorAll('.btnVerCarrinhoCompra').forEach(b => b.onclick = () => {
     const compra = (comprasPend || []).find(x => String(x.id) === String(b.dataset.id));
-    if (compra) openOrderCartAdminModal(compra, prodMap, availMap, taxaPercent);
+    if (compra) openOrderCartAdminModal(compra, prodMap, availMap, taxaPercent, decisionMap);
   });
 
   document.querySelectorAll('.btnAprStaffReq').forEach(b => b.onclick = async () => {
@@ -1208,19 +1210,22 @@ async function renderCompras() {
 
   const allItems = (data || []).flatMap(c => c.itens_compra || []);
   const allCodes = (data || []).map(c => c.codigo_rastreio || `CMP-${c.id}`);
-  const [prodMap, availMap] = await Promise.all([
+  const [prodMap, stateMaps] = await Promise.all([
     fetchProductsMapForItems(allItems),
-    getOrderAvailabilityMap(allCodes)
+    getOrderStateMaps(allCodes)
   ]);
+  const { availMap, decisionMap } = stateMaps;
   const taxaPercent = Number(cfg.taxa_plataforma_percent ?? 10);
 
   document.getElementById('conteudo').innerHTML = `
     <h4 class="mb-3">Compras (${data?.length || 0})</h4>
     ${(data || []).map(c => {
       const code = c.codigo_rastreio || `CMP-${c.id}`;
-      const itemsWithAvail = resolveOrderItemsWithAvailability(c, availMap);
+      const itemsWithAvail = resolveOrderItemsWithAvailability(c, availMap, decisionMap);
       const calc = recalculateOrderTotals(c, itemsWithAvail, taxaPercent);
-      const st = c.status_rastreio || c.status || 'pendente';
+      const st = getEffectiveOrderStatus(c, decisionMap);
+      const clientDec = c.cliente_decisao || decisionMap.get(code)?.decision || null;
+      const decMeta = decisionMap.get(code);
       return `
         <div class="admin-surface p-3 mb-3">
           <div class="d-flex justify-content-between align-items-start flex-wrap gap-2">
@@ -1244,14 +1249,17 @@ async function renderCompras() {
           ${calc.hasUnavailable ? `
             <div class="small text-warning mt-2">
               <i class="bi bi-exclamation-triangle me-1"></i>Itens indisponíveis detetados · Total recalculado: <strong>${formatMoney(calc.newTotal)}</strong>
-              ${c.cliente_decisao ? ` · Decisão do cliente: <strong>${escapeHtml(c.cliente_decisao)}</strong>` : ' · Aguardando decisão do cliente'}
+              ${clientDec ? ` · Decisão do cliente: <strong>${escapeHtml(clientDec)}</strong>` : ' · Aguardando decisão do cliente'}
+            </div>` : clientDec ? `
+            <div class="small text-info mt-2">
+              <i class="bi bi-info-circle me-1"></i>Decisão do cliente: <strong>${escapeHtml(clientDec)}</strong>${decMeta?.removed_names ? ` (Removidos: ${escapeHtml(decMeta.removed_names)})` : ''}
             </div>` : ''}
           <div class="d-flex justify-content-between align-items-center flex-wrap gap-2 mt-3 pt-2 border-top border-secondary border-opacity-25">
-            <strong class="tabular-nums text-success">Total: ${formatMoney(calc.hasUnavailable ? calc.newTotal : c.valor_total)}</strong>
+            <strong class="tabular-nums text-success">Total: ${formatMoney(calc.hasUnavailable ? calc.newTotal : (clientDec === 'mantido_atualizado' && decMeta?.new_total !== undefined ? decMeta.new_total : c.valor_total))}</strong>
             <div class="d-flex gap-2 flex-wrap">
-              ${['pendente', 'aguardando_aprovacao'].includes(String(c.status || '').toLowerCase()) ? `<button class="btn btn-sm btn-success btnAprovarCompra" data-id="${c.id}" data-code="${escapeHtml(code)}" data-cli="${c.cliente_id}" data-vend="${c.vendedor_id || ''}">Aprovar &amp; Liberar</button>` : ''}
+              ${['pendente', 'aguardando_aprovacao'].includes(String(st).toLowerCase()) ? `<button class="btn btn-sm btn-success btnAprovarCompra" data-id="${c.id}" data-code="${escapeHtml(code)}" data-cli="${c.cliente_id}" data-vend="${c.vendedor_id || ''}">Aprovar &amp; Liberar</button>` : ''}
               <a href="rastreio.html?codigo=${encodeURIComponent(code)}" target="_blank" class="btn btn-sm btn-outline-light">Rastreio</a>
-              ${!['recusada', 'recusado', 'cancelado', 'entregue', 'concluida'].includes(String(c.status || '').toLowerCase()) ? `<button class="btn btn-sm btn-outline-danger btnRecusarCompra" data-id="${c.id}" data-code="${escapeHtml(code)}" data-cli="${c.cliente_id || ''}">Recusar</button>` : ''}
+              ${!['recusada', 'recusado', 'cancelado', 'entregue', 'concluida'].includes(String(st).toLowerCase()) ? `<button class="btn btn-sm btn-outline-danger btnRecusarCompra" data-id="${c.id}" data-code="${escapeHtml(code)}" data-cli="${c.cliente_id || ''}">Recusar</button>` : ''}
             </div>
           </div>
         </div>`;
@@ -1259,7 +1267,7 @@ async function renderCompras() {
 
   document.querySelectorAll('.btnVerCarrinhoCompraList').forEach(b => b.onclick = () => {
     const compra = (data || []).find(x => String(x.id) === String(b.dataset.id));
-    if (compra) openOrderCartAdminModal(compra, prodMap, availMap, taxaPercent);
+    if (compra) openOrderCartAdminModal(compra, prodMap, availMap, taxaPercent, decisionMap);
   });
 
   document.querySelectorAll('.btnAprovarCompra').forEach(b => b.onclick = async () => {

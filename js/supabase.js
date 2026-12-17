@@ -353,7 +353,7 @@ export async function recordTrackingEvent({
   longitude = null,
   ator_id = null
 }) {
-  if (!codigo_rastreio) return;
+  if (!codigo_rastreio) return { remoteSaved: false, error: null };
   const safeRefId = referencia_id !== null && referencia_id !== undefined && !Number.isNaN(referencia_id)
     ? String(referencia_id)
     : null;
@@ -374,12 +374,37 @@ export async function recordTrackingEvent({
   cached.unshift(event);
   writeLocalCache(LOCAL_TRACKING_KEY, cached);
 
-  try {
-    const { error } = await supabase.from('rastreio_eventos').insert(event);
-    if (error && safeRefId !== null) {
-      await supabase.from('rastreio_eventos').insert({ ...event, referencia_id: null });
+  const validTipo = ['compra', 'servico', 'frete'].includes(tipo_referencia) ? tipo_referencia : 'compra';
+  const validStatus = ['pendente', 'aguardando_aprovacao', 'aprovado', 'aprovado_admin', 'em_preparacao', 'em_transito', 'recolhido', 'entregue', 'concluida', 'recusada'].includes(status)
+    ? status
+    : 'aprovado';
+
+  const attempts = [
+    event,
+    { ...event, tipo_referencia: validTipo },
+    { ...event, tipo_referencia: validTipo, status: validStatus },
+    ...(safeRefId !== null ? [
+      { ...event, referencia_id: null },
+      { ...event, tipo_referencia: validTipo, status: validStatus, referencia_id: null }
+    ] : [])
+  ];
+
+  // Deduplicate attempts by JSON signature
+  const seenSig = new Set();
+  let lastError = null;
+  for (const payload of attempts) {
+    const sig = `${payload.tipo_referencia}|${payload.status}|${payload.referencia_id}`;
+    if (seenSig.has(sig)) continue;
+    seenSig.add(sig);
+    try {
+      const { error } = await supabase.from('rastreio_eventos').insert(payload);
+      if (!error) return { remoteSaved: true, error: null };
+      lastError = error;
+    } catch (err) {
+      lastError = err;
     }
-  } catch { /* graceful fallback */ }
+  }
+  return { remoteSaved: false, error: lastError };
 }
 
 export async function getTrackingEvents(codigo_rastreio) {
@@ -652,10 +677,12 @@ export function extractProductThumb(prod, fallback = ASSETS.productFallback) {
   return fallback;
 }
 
-export async function getOrderAvailabilityMap(codigoRastreioList = []) {
+export async function getOrderStateMaps(codigoRastreioList = []) {
   const codes = [...new Set((codigoRastreioList || []).filter(Boolean))];
-  const availMap = new Map(); // key: `${compraId}:${itemId}` or `item:${itemId}` -> boolean
-  if (!codes.length) return availMap;
+  const availMap = new Map();
+  const availTsMap = new Map();
+  const decisionMap = new Map();
+  if (!codes.length) return { availMap, availTsMap, decisionMap };
 
   let events = [];
   try {
@@ -663,39 +690,78 @@ export async function getOrderAvailabilityMap(codigoRastreioList = []) {
       .from('rastreio_eventos')
       .select('*')
       .in('codigo_rastreio', codes)
-      .eq('tipo_referencia', 'item_disponibilidade')
+      .in('tipo_referencia', ['compra', 'item_disponibilidade'])
       .order('criado_em', { ascending: true });
     if (!error && Array.isArray(data)) events = data;
   } catch { /* ignore */ }
 
   const local = readLocalCache(LOCAL_TRACKING_KEY)
-    .filter(e => codes.includes(e.codigo_rastreio) && e.tipo_referencia === 'item_disponibilidade')
-    .sort((a, b) => new Date(a.criado_em) - new Date(b.criado_em));
+    .filter(e => codes.includes(e.codigo_rastreio) && ['compra', 'item_disponibilidade'].includes(e.tipo_referencia));
 
-  [...events, ...local].forEach(ev => {
+  const seen = new Set();
+  const combined = [...events, ...local].filter(ev => {
+    const key = `${ev.codigo_rastreio}|${ev.titulo}|${ev.descricao}|${String(ev.criado_em || '').slice(0, 19)}`;
+    if (seen.has(key)) return false;
+    seen.add(key);
+    return true;
+  });
+  combined.sort((a, b) => new Date(a.criado_em || 0) - new Date(b.criado_em || 0));
+
+  combined.forEach(ev => {
     const meta = parseJsonSafe(ev.descricao, null);
-    if (meta && meta.item_id !== undefined) {
-      availMap.set(String(meta.item_id), meta.disponivel !== false);
-    } else if (ev.referencia_id) {
-      availMap.set(String(ev.referencia_id), ev.status !== 'indisponivel');
+    const ts = new Date(ev.criado_em || 0).getTime() || 0;
+
+    if (meta && (meta._kind === 'item_disponibilidade' || (meta.item_id !== undefined && meta.disponivel !== undefined))) {
+      const k = String(meta.item_id);
+      availMap.set(k, meta.disponivel !== false);
+      availTsMap.set(k, ts);
+    } else if (ev.tipo_referencia === 'item_disponibilidade' && ev.referencia_id) {
+      const k = String(ev.referencia_id);
+      availMap.set(k, ev.status !== 'indisponivel');
+      availTsMap.set(k, ts);
+    } else if (meta && meta._kind === 'client_decision') {
+      decisionMap.set(ev.codigo_rastreio, { ...meta, criado_em: ev.criado_em, ts });
     }
   });
 
+  return { availMap, availTsMap, decisionMap };
+}
+
+export async function getOrderAvailabilityMap(codigoRastreioList = []) {
+  const { availMap } = await getOrderStateMaps(codigoRastreioList);
   return availMap;
 }
 
-export function resolveOrderItemsWithAvailability(compra, availabilityMap = new Map()) {
+export function getEffectiveOrderStatus(compra, decisionMap = new Map()) {
+  const raw = String(compra?.status_rastreio || compra?.status || 'pendente').toLowerCase();
+  if (['recusada', 'recusado', 'cancelado', 'entregue', 'concluida'].includes(raw)) return raw;
+  const code = compra?.codigo_rastreio || `CMP-${compra?.id}`;
+  const dec = decisionMap?.get(code);
+  if (dec?.decision === 'cancelado') return 'cancelado';
+  if (raw === 'aguardando_cliente' && dec?.decision === 'mantido_atualizado') return 'aprovado';
+  return raw;
+}
+
+export function resolveOrderItemsWithAvailability(compra, availabilityMap = new Map(), decisionMap = new Map()) {
   const items = Array.isArray(compra?.itens_compra) ? compra.itens_compra : [];
-  return items.map(item => {
-    let disponivel = true;
-    if (typeof item.disponivel === 'boolean') {
-      disponivel = item.disponivel;
-    }
-    if (availabilityMap.has(String(item.id))) {
-      disponivel = availabilityMap.get(String(item.id));
-    }
-    return { ...item, disponivel };
-  });
+  const code = compra?.codigo_rastreio || `CMP-${compra?.id}`;
+  const dec = decisionMap?.get(code);
+  const removedIds = dec?.decision === 'mantido_atualizado' && Array.isArray(dec.removed_item_ids)
+    ? new Set(dec.removed_item_ids.map(String))
+    : null;
+
+  return items
+    .filter(item => !(removedIds && removedIds.has(String(item.id))))
+    .map(item => {
+      let disponivel = true;
+      if (typeof item.disponivel === 'boolean') {
+        disponivel = item.disponivel;
+      }
+      if (availabilityMap.has(String(item.id))) {
+        disponivel = availabilityMap.get(String(item.id));
+      }
+      return { ...item, disponivel };
+    });
 }
 
 export function recalculateOrderTotals(compra, itemsWithAvail = [], taxaPercent = 10) {
@@ -737,20 +803,45 @@ export async function setOrderItemAvailability({ compra, item, disponivel, actor
       .eq('id', item.id)
   );
 
-  // 2. Always persist an authoritative item_disponibilidade tracking event (works across Seller/Client/Admin without schema changes)
-  await recordTrackingEvent({
+  // 2. Always persist using valid tipo_referencia='compra' and standard status='aprovado'
+  return await recordTrackingEvent({
     codigo_rastreio: code,
-    tipo_referencia: 'item_disponibilidade',
-    referencia_id: String(item.id),
-    status: disponivel ? 'disponivel' : 'indisponivel',
+    tipo_referencia: 'compra',
+    referencia_id: String(compra.id || item.id),
+    status: 'aprovado',
     titulo: disponivel
       ? `Produto marcado como disponível: ${item.nome}`
       : `Produto marcado como indisponível: ${item.nome}`,
     descricao: JSON.stringify({
+      _kind: 'item_disponibilidade',
       compra_id: compra.id,
       item_id: item.id,
       nome: item.nome,
       disponivel
+    }),
+    ator_id: actorId || null
+  });
+}
+
+export async function recordOrderClientDecision({ compra, decision, removedItems = [], newTotal = 0, newTaxa = 0, actorId = null }) {
+  const code = compra.codigo_rastreio || `CMP-${compra.id}`;
+  const removedNames = removedItems.map(i => i.nome).join(', ');
+  return await recordTrackingEvent({
+    codigo_rastreio: code,
+    tipo_referencia: 'compra',
+    referencia_id: String(compra.id),
+    status: decision === 'cancelado' ? 'recusada' : 'aprovado',
+    titulo: decision === 'cancelado'
+      ? 'Pedido cancelado pelo cliente após indisponibilidade'
+      : 'Cliente manteve pedido atualizado com produtos disponíveis',
+    descricao: JSON.stringify({
+      _kind: 'client_decision',
+      compra_id: compra.id,
+      decision,
+      removed_item_ids: removedItems.map(i => i.id),
+      removed_names: removedNames,
+      new_total: newTotal,
+      new_taxa: newTaxa
     }),
     ator_id: actorId || null
   });
@@ -769,12 +860,12 @@ export function isStaffUser(perfil, authUser) {
 }
 
 export async function registerStaffMarker({ userId, nome, email, numero = '', cargo = 'Operador', ativo = true, adminId = null }) {
-  const payload = { user_id: userId, nome, email, numero, cargo, ativo, criado_por: adminId };
+  const payload = { _kind: 'staff_profile', user_id: userId, nome, email, numero, cargo, ativo, criado_por: adminId };
   await recordTrackingEvent({
     codigo_rastreio: STAFF_ROLE_EVENT_CODE,
-    tipo_referencia: 'staff_profile',
+    tipo_referencia: 'compra',
     referencia_id: String(userId),
-    status: ativo ? 'ativo' : 'inativo',
+    status: ativo ? 'aprovado' : 'recusada',
     titulo: `Funcionário: ${nome || email}`,
     descricao: JSON.stringify(payload),
     ator_id: adminId || userId
@@ -788,12 +879,14 @@ export async function getStaffDirectoryMap() {
       .from('rastreio_eventos')
       .select('*')
       .eq('codigo_rastreio', STAFF_ROLE_EVENT_CODE)
-      .eq('tipo_referencia', 'staff_profile')
+      .in('tipo_referencia', ['compra', 'staff_profile'])
       .order('criado_em', { ascending: true });
     if (!error && Array.isArray(data)) {
       data.forEach(ev => {
         const meta = parseJsonSafe(ev.descricao, null);
-        if (meta?.user_id) map.set(String(meta.user_id), { ...meta, atualizado_em: ev.criado_em });
+        if (meta?.user_id && (meta._kind === 'staff_profile' || ev.tipo_referencia === 'staff_profile' || !meta._kind)) {
+          map.set(String(meta.user_id), { ...meta, atualizado_em: ev.criado_em });
+        }
       });
     }
   } catch { /* ignore */ }
@@ -839,16 +932,16 @@ export async function submitStaffApprovalRequest({
     }
   } catch { /* fallback to event log */ }
 
-  // Resilient fallback via rastreio_eventos
+  // Resilient fallback via rastreio_eventos with valid tipo_referencia='compra'
   const reqId = `STF-${Date.now()}-${Math.random().toString(36).slice(2, 6).toUpperCase()}`;
-  const fullRecord = { ...reqObj, id: reqId, criado_em: new Date().toISOString() };
+  const fullRecord = { _kind: 'staff_request', ...reqObj, id: reqId, criado_em: new Date().toISOString() };
   const cached = readLocalCache(LOCAL_STAFF_REQ_KEY);
   cached.unshift(fullRecord);
   writeLocalCache(LOCAL_STAFF_REQ_KEY, cached);
 
   await recordTrackingEvent({
     codigo_rastreio: STAFF_EVENT_CODE,
-    tipo_referencia: 'staff_request',
+    tipo_referencia: 'compra',
     referencia_id: reqId,
     status: 'pendente',
     titulo,
@@ -885,7 +978,7 @@ export async function listStaffApprovalRequests(funcionarioId = null) {
       .from('rastreio_eventos')
       .select('*')
       .eq('codigo_rastreio', STAFF_EVENT_CODE)
-      .in('tipo_referencia', ['staff_request', 'staff_request_resolution'])
+      .in('tipo_referencia', ['compra', 'staff_request', 'staff_request_resolution'])
       .order('criado_em', { ascending: true });
     if (!error && Array.isArray(data)) remoteEvents = data;
   } catch { /* ignore */ }
@@ -895,10 +988,11 @@ export async function listStaffApprovalRequests(funcionarioId = null) {
 
   remoteEvents.forEach(ev => {
     const meta = parseJsonSafe(ev.descricao, null);
-    if (ev.tipo_referencia === 'staff_request' && meta) {
+    if (!meta) return;
+    if (meta._kind === 'staff_request' || ev.tipo_referencia === 'staff_request') {
       const id = String(meta.id || ev.referencia_id || ev.id);
       reqMap.set(id, { ...meta, id, criado_em: meta.criado_em || ev.criado_em, _source: 'events' });
-    } else if (ev.tipo_referencia === 'staff_request_resolution' && meta) {
+    } else if (meta._kind === 'staff_request_resolution' || ev.tipo_referencia === 'staff_request_resolution') {
       const id = String(meta.id || ev.referencia_id);
       resMap.set(id, meta);
     }
@@ -938,11 +1032,12 @@ export async function resolveStaffApprovalRequest(reqItem, decision, adminId, mo
   } else {
     await recordTrackingEvent({
       codigo_rastreio: STAFF_EVENT_CODE,
-      tipo_referencia: 'staff_request_resolution',
+      tipo_referencia: 'compra',
       referencia_id: String(reqItem.id),
-      status: newStatus,
+      status: decision === 'aprovado' ? 'aprovado' : 'recusada',
       titulo: `Solicitação ${newStatus}: ${reqItem.titulo}`,
       descricao: JSON.stringify({
+        _kind: 'staff_request_resolution',
         id: reqItem.id,
         status: newStatus,
         aprovado_por: adminId,

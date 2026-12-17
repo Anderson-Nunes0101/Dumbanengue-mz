@@ -22,9 +22,12 @@ import {
   getUserLocation,
   fetchProductsMapForItems,
   extractProductThumb,
-  getOrderAvailabilityMap,
+  getOrderStateMaps,
   resolveOrderItemsWithAvailability,
+  getEffectiveOrderStatus,
   recalculateOrderTotals,
+  recordOrderClientDecision,
+  parseJsonSafe,
   BENFICA_ORIGIN,
   MAPUTO_CENTER
 } from './supabase.js';
@@ -115,8 +118,11 @@ async function lookupCode(codigo) {
     return;
   }
 
+  const compraStateMaps = compra ? await getOrderStateMaps([clean]) : { availMap: new Map(), decisionMap: new Map() };
   const mainRecord = frete || compra || solicitacao || events[0];
-  const currentStatus = frete?.status || compra?.status_rastreio || compra?.status || solicitacao?.status || events[0]?.status || 'pendente';
+  const currentStatus = compra
+    ? getEffectiveOrderStatus(compra, compraStateMaps.decisionMap)
+    : (frete?.status || solicitacao?.status || events[0]?.status || 'pendente');
   const meta = getStatusMeta(currentStatus);
   const isRejected = ['recusada', 'recusado', 'cancelado'].includes(String(currentStatus).toLowerCase());
 
@@ -137,16 +143,35 @@ async function lookupCode(codigo) {
       </div>`;
   }).join('');
 
+  const formatEventDesc = desc => {
+    if (!desc) return '';
+    const parsed = parseJsonSafe(desc, null);
+    if (parsed && typeof parsed === 'object') {
+      if (parsed._kind === 'item_disponibilidade') {
+        return `${parsed.nome || 'Produto'}: ${parsed.disponivel ? 'Disponível' : 'Indisponível'}`;
+      }
+      if (parsed._kind === 'client_decision') {
+        return parsed.decision === 'cancelado'
+          ? (parsed.removed_names ? `Itens indisponíveis: ${parsed.removed_names}` : 'Pedido cancelado pelo cliente')
+          : `Removidos: ${parsed.removed_names || '—'} · Novo total: ${formatMoney(parsed.new_total || 0)}`;
+      }
+    }
+    return String(desc);
+  };
+
   const timelineHtml = events.length
-    ? events.map(ev => `
+    ? events.map(ev => {
+      const descText = formatEventDesc(ev.descricao);
+      return `
       <div class="timeline-item">
         <span class="timeline-dot"></span>
         <div class="d-flex justify-content-between align-items-start gap-2 flex-wrap">
           <strong class="small">${escapeHtml(ev.titulo)}</strong>
           <span class="small text-muted tabular-nums">${formatDate(ev.criado_em)}</span>
         </div>
-        ${ev.descricao ? `<div class="small text-muted">${escapeHtml(ev.descricao)}</div>` : ''}
-      </div>`).join('')
+        ${descText ? `<div class="small text-muted">${escapeHtml(descText)}</div>` : ''}
+      </div>`;
+    }).join('')
     : '<p class="small text-muted mb-0">Aguardando próximas atualizações do sistema.</p>';
 
   const hasMap = Boolean(frete || (compra?.entrega_lat && compra?.entrega_lng) || (solicitacao?.cliente_lat && solicitacao?.cliente_lng));
@@ -155,11 +180,9 @@ async function lookupCode(codigo) {
   let compraItemsWithAvail = [];
   let compraCalc = null;
   if (compra) {
-    const [prodMap, availMap] = await Promise.all([
-      fetchProductsMapForItems(compra.itens_compra || []),
-      getOrderAvailabilityMap([clean])
-    ]);
-    compraItemsWithAvail = resolveOrderItemsWithAvailability(compra, availMap);
+    const prodMap = await fetchProductsMapForItems(compra.itens_compra || []);
+    const { availMap, decisionMap } = compraStateMaps;
+    compraItemsWithAvail = resolveOrderItemsWithAvailability(compra, availMap, decisionMap);
     compraCalc = recalculateOrderTotals(compra, compraItemsWithAvail, Number(systemConfig.taxa_plataforma_percent ?? 10));
     const isClosed = ['recusada', 'recusado', 'cancelado', 'entregue', 'concluida'].includes(String(currentStatus).toLowerCase());
     const canClientDecide = currentUser && compra.cliente_id === currentUser.id && compraCalc.hasUnavailable && !isClosed;
@@ -272,14 +295,13 @@ async function lookupCode(codigo) {
           { valor_total: compraCalc.newTotal, taxa: compraCalc.newTaxa, status: 'aprovado', status_rastreio: 'aprovado', cliente_decisao: 'mantido_atualizado', cliente_decisao_em: new Date().toISOString() },
           [{ valor_total: compraCalc.newTotal, taxa: compraCalc.newTaxa, status: 'aprovado', status_rastreio: 'aprovado' }, { valor_total: compraCalc.newTotal, taxa: compraCalc.newTaxa, status: 'aprovado' }]
         );
-        await recordTrackingEvent({
-          codigo_rastreio: clean,
-          tipo_referencia: 'compra',
-          referencia_id: compra.id,
-          status: 'aprovado',
-          titulo: 'Cliente manteve pedido atualizado com produtos disponíveis',
-          descricao: `Removidos: ${removedNames}. Novo total: ${formatMoney(compraCalc.newTotal)}.`,
-          ator_id: currentUser.id
+        await recordOrderClientDecision({
+          compra,
+          decision: 'mantido_atualizado',
+          removedItems: compraCalc.unavailableItems,
+          newTotal: compraCalc.newTotal,
+          newTaxa: compraCalc.newTaxa,
+          actorId: currentUser.id
         });
         if (compra.vendedor_id) {
           await createNotification({
@@ -311,17 +333,16 @@ async function lookupCode(codigo) {
           'compras',
           compra.id,
           { status: 'cancelado', status_rastreio: 'cancelado', cliente_decisao: 'cancelado', cliente_decisao_em: new Date().toISOString() },
-          [{ status: 'cancelado', status_rastreio: 'cancelado' }, { status: 'cancelado' }]
+          [{ status: 'cancelado', status_rastreio: 'cancelado' }, { status: 'cancelado' }, { status: 'recusada' }]
         );
         await safeQuery(supabase.from('fretes').update({ status: 'cancelado' }).eq('compra_id', compra.id));
-        await recordTrackingEvent({
-          codigo_rastreio: clean,
-          tipo_referencia: 'compra',
-          referencia_id: compra.id,
-          status: 'cancelado',
-          titulo: 'Pedido cancelado pelo cliente após indisponibilidade',
-          descricao: unNames ? `Itens indisponíveis: ${unNames}` : '',
-          ator_id: currentUser.id
+        await recordOrderClientDecision({
+          compra,
+          decision: 'cancelado',
+          removedItems: compraCalc.unavailableItems,
+          newTotal: 0,
+          newTaxa: 0,
+          actorId: currentUser.id
         });
         if (compra.vendedor_id) {
           await createNotification({

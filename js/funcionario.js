@@ -11,8 +11,9 @@ import {
   safeQuery,
   fetchProductsMapForItems,
   extractProductThumb,
-  getOrderAvailabilityMap,
+  getOrderStateMaps,
   resolveOrderItemsWithAvailability,
+  getEffectiveOrderStatus,
   recalculateOrderTotals,
   isStaffUser,
   getStaffDirectoryMap,
@@ -75,11 +76,11 @@ function rota(t) {
   if (t === 'solicitacoes_admin') return renderMinhasSolicitacoesAdmin();
 }
 
-function openOrderCartStaffModal(compra, prodMap, availMap, taxaPercent = 10) {
+function openOrderCartStaffModal(compra, prodMap, availMap, taxaPercent = 10, decisionMap = new Map()) {
   const code = compra.codigo_rastreio || `CMP-${compra.id}`;
-  const itemsWithAvail = resolveOrderItemsWithAvailability(compra, availMap);
+  const itemsWithAvail = resolveOrderItemsWithAvailability(compra, availMap, decisionMap);
   const calc = recalculateOrderTotals(compra, itemsWithAvail, taxaPercent);
-  const status = String(compra.status_rastreio || compra.status || 'pendente');
+  const status = getEffectiveOrderStatus(compra, decisionMap);
 
   openModal(`Carrinho do Pedido ${code}`, `
     <div class="d-flex justify-content-between align-items-start flex-wrap gap-2 mb-3 pb-2 border-bottom border-secondary border-opacity-25">
@@ -318,10 +319,11 @@ async function renderPedidosCompras() {
 
   const allItems = (data || []).flatMap(c => c.itens_compra || []);
   const allCodes = (data || []).map(c => c.codigo_rastreio || `CMP-${c.id}`);
-  const [prodMap, availMap] = await Promise.all([
+  const [prodMap, stateMaps] = await Promise.all([
     fetchProductsMapForItems(allItems),
-    getOrderAvailabilityMap(allCodes)
+    getOrderStateMaps(allCodes)
   ]);
+  const { availMap, decisionMap } = stateMaps;
   const taxaPercent = Number(cfg.taxa_plataforma_percent ?? 10);
 
   document.getElementById('conteudo').innerHTML = `
@@ -339,9 +341,10 @@ async function renderPedidosCompras() {
 
     document.getElementById('staffComprasList').innerHTML = list.map(c => {
       const code = c.codigo_rastreio || `CMP-${c.id}`;
-      const itemsWithAvail = resolveOrderItemsWithAvailability(c, availMap);
+      const itemsWithAvail = resolveOrderItemsWithAvailability(c, availMap, decisionMap);
       const calc = recalculateOrderTotals(c, itemsWithAvail, taxaPercent);
-      const st = c.status_rastreio || c.status || 'pendente';
+      const st = getEffectiveOrderStatus(c, decisionMap);
+      const decMeta = decisionMap.get(code);
       return `
         <div class="admin-surface p-3 mb-3">
           <div class="d-flex justify-content-between align-items-start flex-wrap gap-2">
@@ -363,7 +366,7 @@ async function renderPedidosCompras() {
               </span>`).join(' · ')}
           </div>
           <div class="d-flex justify-content-between align-items-center flex-wrap gap-2 mt-3 pt-2 border-top border-secondary border-opacity-25">
-            <strong class="tabular-nums text-success">Total: ${formatMoney(calc.hasUnavailable ? calc.newTotal : c.valor_total)}</strong>
+            <strong class="tabular-nums text-success">Total: ${formatMoney(calc.hasUnavailable ? calc.newTotal : (decMeta?.decision === 'mantido_atualizado' && decMeta?.new_total !== undefined ? decMeta.new_total : c.valor_total))}</strong>
             <a href="rastreio.html?codigo=${encodeURIComponent(code)}" target="_blank" class="btn btn-sm btn-outline-light">Abrir Rastreio</a>
           </div>
         </div>`;
@@ -371,7 +374,7 @@ async function renderPedidosCompras() {
 
     document.querySelectorAll('.btnStaffVerCarrinho').forEach(b => b.onclick = () => {
       const compra = list.find(x => String(x.id) === String(b.dataset.id));
-      if (compra) openOrderCartStaffModal(compra, prodMap, availMap, taxaPercent);
+      if (compra) openOrderCartStaffModal(compra, prodMap, availMap, taxaPercent, decisionMap);
     });
   }
 

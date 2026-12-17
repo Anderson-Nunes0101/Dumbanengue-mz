@@ -1,5 +1,6 @@
 import {
   supabase,
+  ASSETS,
   formatDate,
   formatMoney,
   escapeHtml,
@@ -10,12 +11,20 @@ import {
   getTrackingEvents,
   recordTrackingEvent,
   createNotification,
+  notifyAllAdmins,
+  writeSystemLog,
   getStatusMeta,
   safeInsert,
   safeQuery,
+  safeUpdate,
   buildWhatsAppAdminUrl,
   openAdminWhatsApp,
   getUserLocation,
+  fetchProductsMapForItems,
+  extractProductThumb,
+  getOrderAvailabilityMap,
+  resolveOrderItemsWithAvailability,
+  recalculateOrderTotals,
   BENFICA_ORIGIN,
   MAPUTO_CENTER
 } from './supabase.js';
@@ -142,6 +151,59 @@ async function lookupCode(codigo) {
 
   const hasMap = Boolean(frete || (compra?.entrega_lat && compra?.entrega_lng) || (solicitacao?.cliente_lat && solicitacao?.cliente_lng));
 
+  let compraCartHtml = '';
+  let compraItemsWithAvail = [];
+  let compraCalc = null;
+  if (compra) {
+    const [prodMap, availMap] = await Promise.all([
+      fetchProductsMapForItems(compra.itens_compra || []),
+      getOrderAvailabilityMap([clean])
+    ]);
+    compraItemsWithAvail = resolveOrderItemsWithAvailability(compra, availMap);
+    compraCalc = recalculateOrderTotals(compra, compraItemsWithAvail, Number(systemConfig.taxa_plataforma_percent ?? 10));
+    const isClosed = ['recusada', 'recusado', 'cancelado', 'entregue', 'concluida'].includes(String(currentStatus).toLowerCase());
+    const canClientDecide = currentUser && compra.cliente_id === currentUser.id && compraCalc.hasUnavailable && !isClosed;
+
+    compraCartHtml = `
+      <div class="mb-4 p-3 rounded-3 border" style="background: var(--surface-alt);">
+        <div class="d-flex justify-content-between align-items-center flex-wrap gap-2 mb-2">
+          <strong class="small text-uppercase text-muted"><i class="bi bi-cart3 me-1"></i>Produtos do Pedido (${compraItemsWithAvail.length})</strong>
+          <strong class="tabular-nums text-primary">Total: ${formatMoney(compraCalc.hasUnavailable ? compraCalc.newTotal : Number(compra.valor_total || compraCalc.newTotal))}</strong>
+        </div>
+        <div class="d-flex flex-column gap-2">
+          ${compraItemsWithAvail.map(item => {
+            const prod = item.produto_id ? prodMap.get(Number(item.produto_id)) : null;
+            const thumb = extractProductThumb(prod, ASSETS.productFallback);
+            const avail = item.disponivel !== false;
+            return `
+              <div class="d-flex justify-content-between align-items-center gap-2 p-2 rounded-2 bg-white border ${avail ? '' : 'opacity-75'}">
+                <div class="d-flex align-items-center gap-2 min-w-0">
+                  <img src="${escapeHtml(thumb)}" referrerpolicy="no-referrer" onerror="this.onerror=null;this.src='${ASSETS.productFallback}'" style="width:40px;height:40px;object-fit:cover;border-radius:6px;">
+                  <div class="min-w-0">
+                    <div class="small fw-semibold text-truncate ${avail ? '' : 'text-decoration-line-through text-muted'}">${escapeHtml(item.nome)}</div>
+                    <div class="small text-muted tabular-nums">${formatMoney(item.preco)} × ${item.quantidade || 1}</div>
+                  </div>
+                </div>
+                <span class="status-label ${avail ? 'success' : 'danger'}">${avail ? 'Disponível' : 'Indisponível'}</span>
+              </div>`;
+          }).join('')}
+        </div>
+        ${canClientDecide ? `
+          <div class="alert alert-warning mt-3 mb-0">
+            <div class="fw-bold small mb-1"><i class="bi bi-exclamation-triangle-fill me-1"></i>Produto(s) marcado(s) como indisponível(is) pelo vendedor</div>
+            <div class="small mb-2">
+              ${compraCalc.availableItems.length > 0
+                ? `Novo total recalculado sem itens indisponíveis: <strong>${formatMoney(compraCalc.newTotal)}</strong>.`
+                : 'Todos os itens estão indisponíveis.'}
+            </div>
+            <div class="d-flex gap-2 flex-wrap">
+              ${compraCalc.availableItems.length > 0 ? `<button type="button" id="btnTrackKeepOrder" class="btn btn-sm btn-success">Manter Pedido Atualizado (${formatMoney(compraCalc.newTotal)})</button>` : ''}
+              <button type="button" id="btnTrackCancelOrder" class="btn btn-sm btn-danger">Cancelar Pedido</button>
+            </div>
+          </div>` : ''}
+      </div>`;
+  }
+
   container.innerHTML = `
     <div class="card border-0 shadow-sm mb-4 tab-animate" style="border: 1px solid var(--border-hairline) !important; border-radius: var(--radius-lg);">
       <div class="card-body p-3 p-md-4">
@@ -166,6 +228,8 @@ async function lookupCode(codigo) {
         </div>
 
         <div class="tracking-stepper mb-4">${stepperHtml}</div>
+
+        ${compraCartHtml}
 
         <div class="row g-4">
           ${hasMap ? `
@@ -192,6 +256,94 @@ async function lookupCode(codigo) {
       </div>
     </div>
   `;
+
+  if (compra && compraCalc) {
+    const btnKeep = document.getElementById('btnTrackKeepOrder');
+    if (btnKeep) {
+      btnKeep.onclick = async () => {
+        btnKeep.disabled = true;
+        const removedNames = compraCalc.unavailableItems.map(i => i.nome).join(', ');
+        for (const unItem of compraCalc.unavailableItems) {
+          await safeQuery(supabase.from('itens_compra').delete().eq('id', unItem.id));
+        }
+        await safeUpdate(
+          'compras',
+          compra.id,
+          { valor_total: compraCalc.newTotal, taxa: compraCalc.newTaxa, status: 'aprovado', status_rastreio: 'aprovado', cliente_decisao: 'mantido_atualizado', cliente_decisao_em: new Date().toISOString() },
+          [{ valor_total: compraCalc.newTotal, taxa: compraCalc.newTaxa, status: 'aprovado', status_rastreio: 'aprovado' }, { valor_total: compraCalc.newTotal, taxa: compraCalc.newTaxa, status: 'aprovado' }]
+        );
+        await recordTrackingEvent({
+          codigo_rastreio: clean,
+          tipo_referencia: 'compra',
+          referencia_id: compra.id,
+          status: 'aprovado',
+          titulo: 'Cliente manteve pedido atualizado com produtos disponíveis',
+          descricao: `Removidos: ${removedNames}. Novo total: ${formatMoney(compraCalc.newTotal)}.`,
+          ator_id: currentUser.id
+        });
+        if (compra.vendedor_id) {
+          await createNotification({
+            user_id: compra.vendedor_id,
+            titulo: `Pedido ${clean} mantido pelo cliente`,
+            mensagem: `Cliente manteve o pedido atualizado (${formatMoney(compraCalc.newTotal)}). Removido: ${removedNames}.`,
+            tipo: 'success',
+            link: 'dashboard.html?tab=compras'
+          });
+        }
+        await notifyAllAdmins({
+          titulo: `Cliente manteve pedido atualizado (${clean})`,
+          mensagem: `Produtos indisponíveis eliminados (${removedNames}). Novo total: ${formatMoney(compraCalc.newTotal)}.`,
+          tipo: 'info',
+          link: 'admin.html?tab=compras'
+        });
+        await writeSystemLog(currentUser.id, 'Cliente Manteve Pedido Atualizado', `${clean}: removidos [${removedNames}]`);
+        showToast('Pedido atualizado mantido!', 'success', true);
+        lookupCode(clean);
+      };
+    }
+
+    const btnCancel = document.getElementById('btnTrackCancelOrder');
+    if (btnCancel) {
+      btnCancel.onclick = async () => {
+        btnCancel.disabled = true;
+        const unNames = compraCalc.unavailableItems.map(i => i.nome).join(', ');
+        await safeUpdate(
+          'compras',
+          compra.id,
+          { status: 'cancelado', status_rastreio: 'cancelado', cliente_decisao: 'cancelado', cliente_decisao_em: new Date().toISOString() },
+          [{ status: 'cancelado', status_rastreio: 'cancelado' }, { status: 'cancelado' }]
+        );
+        await safeQuery(supabase.from('fretes').update({ status: 'cancelado' }).eq('compra_id', compra.id));
+        await recordTrackingEvent({
+          codigo_rastreio: clean,
+          tipo_referencia: 'compra',
+          referencia_id: compra.id,
+          status: 'cancelado',
+          titulo: 'Pedido cancelado pelo cliente após indisponibilidade',
+          descricao: unNames ? `Itens indisponíveis: ${unNames}` : '',
+          ator_id: currentUser.id
+        });
+        if (compra.vendedor_id) {
+          await createNotification({
+            user_id: compra.vendedor_id,
+            titulo: `Pedido ${clean} cancelado pelo cliente`,
+            mensagem: `Cliente cancelou o pedido devido à indisponibilidade de: ${unNames}.`,
+            tipo: 'danger',
+            link: 'dashboard.html?tab=compras'
+          });
+        }
+        await notifyAllAdmins({
+          titulo: `Pedido cancelado pelo cliente (${clean})`,
+          mensagem: `Cliente cancelou após indisponibilidade de: ${unNames}.`,
+          tipo: 'danger',
+          link: 'admin.html?tab=compras'
+        });
+        await writeSystemLog(currentUser.id, 'Cliente Cancelou Pedido', `${clean}: cancelado [${unNames}]`);
+        showToast('Pedido cancelado.', 'warning', true);
+        lookupCode(clean);
+      };
+    }
+  }
 
   if (hasMap) {
     const mapPayload = frete || {

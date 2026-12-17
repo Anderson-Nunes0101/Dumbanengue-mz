@@ -1,9 +1,19 @@
 import { createClient } from 'https://cdn.jsdelivr.net/npm/@supabase/supabase-js@2/+esm';
 
-const SUPABASE_URL = 'https://xmvxyxikwspkbzpstdrl.supabase.co';
-const SUPABASE_ANON_KEY = 'sb_publishable_S2X6DJBBgFsnWDBCzelxbg_n5loN3az';
+export const SUPABASE_URL = 'https://xmvxyxikwspkbzpstdrl.supabase.co';
+export const SUPABASE_ANON_KEY = 'sb_publishable_S2X6DJBBgFsnWDBCzelxbg_n5loN3az';
 
 export const supabase = createClient(SUPABASE_URL, SUPABASE_ANON_KEY);
+
+export function createIsolatedSupabaseClient() {
+  return createClient(SUPABASE_URL, SUPABASE_ANON_KEY, {
+    auth: {
+      persistSession: false,
+      autoRefreshToken: false,
+      detectSessionInUrl: false
+    }
+  });
+}
 
 export const WHATSAPP_ADMIN = '258841905479';
 export const PRECO_SUBSCRICAO = '75mt / mês';
@@ -50,6 +60,19 @@ export function escapeHtml(value) {
     .replace(/>/g, '&gt;')
     .replace(/"/g, '&quot;')
     .replace(/'/g, '&#39;');
+}
+
+export function safeHref(url) {
+  const raw = String(url || '').trim();
+  if (!raw || raw.startsWith('//')) return '#';
+  if (/^[a-zA-Z0-9_./?=&%-]+$/.test(raw)) return raw;
+  try {
+    const parsed = new URL(raw, 'https://localhost');
+    if (parsed.protocol === 'http:' || parsed.protocol === 'https:') {
+      return raw;
+    }
+  } catch { /* fallback */ }
+  return '#';
 }
 
 export function formatMoney(value) {
@@ -445,7 +468,7 @@ export function calculateFreightQuote(lat1, lng1, lat2, lng2) {
 }
 
 // Approval gates: Sellers ONLY see orders/requests after Admin approves!
-export const APPROVED_PURCHASE_STATUSES = ['aprovado', 'aprovada', 'aceita', 'em_preparacao', 'em_transito', 'entregue', 'concluida'];
+export const APPROVED_PURCHASE_STATUSES = ['aprovado', 'aprovada', 'aceita', 'aguardando_cliente', 'em_preparacao', 'em_transito', 'entregue', 'concluida'];
 export const APPROVED_SERVICE_STATUSES = ['aprovado_admin', 'aprovado', 'aprovada', 'aceita', 'em_andamento', 'concluida'];
 
 export function isPurchaseVisibleToSeller(compra) {
@@ -465,8 +488,10 @@ export function getStatusMeta(status) {
   const map = {
     pendente: { label: 'Aguardando aprovação do Admin', cls: 'warning', icon: 'bi-hourglass-split', step: 0 },
     aguardando_aprovacao: { label: 'Aguardando aprovação do Admin', cls: 'warning', icon: 'bi-hourglass-split', step: 0 },
+    pendente_aprovacao_admin: { label: 'Aguardando aprovação do Admin', cls: 'warning', icon: 'bi-hourglass-split', step: 0 },
     aprovado: { label: 'Aprovado pelo Admin', cls: 'info', icon: 'bi-shield-check', step: 1 },
     aprovado_admin: { label: 'Aprovado pelo Admin', cls: 'info', icon: 'bi-shield-check', step: 1 },
+    aguardando_cliente: { label: 'Aguardando confirmação do cliente', cls: 'warning', icon: 'bi-exclamation-triangle-fill', step: 1 },
     aceita: { label: 'Aceite pelo Vendedor', cls: 'info', icon: 'bi-check2-circle', step: 2 },
     aceite: { label: 'Aceite pelo Vendedor', cls: 'info', icon: 'bi-check2-circle', step: 2 },
     em_preparacao: { label: 'Em preparação', cls: 'info', icon: 'bi-box-seam', step: 2 },
@@ -566,3 +591,381 @@ try {
     return _nativeAlert(msg);
   };
 } catch { /* ignore */ }
+
+// ===== Admin Notifications & Audit Helpers =====
+export async function getAdminUserIds() {
+  try {
+    const { data, error } = await supabase.from('profiles').select('id').eq('role', 'admin');
+    if (!error && Array.isArray(data)) return data.map(r => r.id).filter(Boolean);
+  } catch { /* ignore */ }
+  return [];
+}
+
+export async function notifyAllAdmins({ titulo, mensagem, tipo = 'info', link = 'admin.html' }) {
+  const ids = await getAdminUserIds();
+  await Promise.all(ids.map(adminId => createNotification({ user_id: adminId, titulo, mensagem, tipo, link })));
+}
+
+export async function writeSystemLog(actorId, acao, detalhes = '') {
+  try {
+    await supabase.from('admin_logs').insert({
+      admin_id: actorId || null,
+      acao,
+      detalhes,
+      criado_em: new Date().toISOString()
+    });
+  } catch { /* ignore if table unavailable */ }
+}
+
+// ===== Order Item Availability & Price Recalculation Helpers =====
+export function parseJsonSafe(str, fallback = null) {
+  try {
+    return typeof str === 'string' ? JSON.parse(str) : (str ?? fallback);
+  } catch {
+    return fallback;
+  }
+}
+
+export async function fetchProductsMapForItems(items = []) {
+  const prodIds = [...new Set((items || []).map(i => Number(i.produto_id)).filter(n => Number.isFinite(n) && n > 0))];
+  const map = new Map();
+  if (!prodIds.length) return map;
+  const { data } = await safeQuery(
+    supabase.from('produtos').select('id, nome, descricao, preco, fotos, tipo_entrega, loja:loja_id(id, nome)').in('id', prodIds),
+    { data: [] }
+  );
+  (data || []).forEach(p => map.set(Number(p.id), p));
+  return map;
+}
+
+export function extractProductThumb(prod, fallback = ASSETS.productFallback) {
+  if (!prod) return fallback;
+  const f = prod.fotos;
+  if (Array.isArray(f) && f.length) {
+    if (typeof f[0] === 'string' && f[0].trim()) return f[0];
+    if (f[0]?.publicUrl || f[0]?.url) return f[0].publicUrl || f[0].url;
+  } else if (typeof f === 'string' && f.trim()) {
+    const parsed = parseJsonSafe(f, null);
+    if (Array.isArray(parsed) && parsed[0]) return parsed[0];
+    if (f.startsWith('http')) return f;
+  }
+  return fallback;
+}
+
+export async function getOrderAvailabilityMap(codigoRastreioList = []) {
+  const codes = [...new Set((codigoRastreioList || []).filter(Boolean))];
+  const availMap = new Map(); // key: `${compraId}:${itemId}` or `item:${itemId}` -> boolean
+  if (!codes.length) return availMap;
+
+  let events = [];
+  try {
+    const { data, error } = await supabase
+      .from('rastreio_eventos')
+      .select('*')
+      .in('codigo_rastreio', codes)
+      .eq('tipo_referencia', 'item_disponibilidade')
+      .order('criado_em', { ascending: true });
+    if (!error && Array.isArray(data)) events = data;
+  } catch { /* ignore */ }
+
+  const local = readLocalCache(LOCAL_TRACKING_KEY)
+    .filter(e => codes.includes(e.codigo_rastreio) && e.tipo_referencia === 'item_disponibilidade')
+    .sort((a, b) => new Date(a.criado_em) - new Date(b.criado_em));
+
+  [...events, ...local].forEach(ev => {
+    const meta = parseJsonSafe(ev.descricao, null);
+    if (meta && meta.item_id !== undefined) {
+      availMap.set(String(meta.item_id), meta.disponivel !== false);
+    } else if (ev.referencia_id) {
+      availMap.set(String(ev.referencia_id), ev.status !== 'indisponivel');
+    }
+  });
+
+  return availMap;
+}
+
+export function resolveOrderItemsWithAvailability(compra, availabilityMap = new Map()) {
+  const items = Array.isArray(compra?.itens_compra) ? compra.itens_compra : [];
+  return items.map(item => {
+    let disponivel = true;
+    if (typeof item.disponivel === 'boolean') {
+      disponivel = item.disponivel;
+    }
+    if (availabilityMap.has(String(item.id))) {
+      disponivel = availabilityMap.get(String(item.id));
+    }
+    return { ...item, disponivel };
+  });
+}
+
+export function recalculateOrderTotals(compra, itemsWithAvail = [], taxaPercent = 10) {
+  const taxaRate = Number(taxaPercent ?? 10) / 100;
+  const availableItems = itemsWithAvail.filter(i => i.disponivel !== false);
+  const unavailableItems = itemsWithAvail.filter(i => i.disponivel === false);
+
+  const originalSubtotal = itemsWithAvail.reduce((s, i) => s + Number(i.preco || 0) * Number(i.quantidade || 1), 0);
+  const availableSubtotal = availableItems.reduce((s, i) => s + Number(i.preco || 0) * Number(i.quantidade || 1), 0);
+
+  const newTaxa = Number((availableSubtotal * taxaRate).toFixed(2));
+  const freteVal = availableItems.length > 0 ? Number(compra?.frete_valor || 0) : 0;
+  const newTotal = availableItems.length > 0 ? Number((availableSubtotal + newTaxa + freteVal).toFixed(2)) : 0;
+
+  return {
+    availableItems,
+    unavailableItems,
+    originalSubtotal,
+    availableSubtotal,
+    newTaxa,
+    freteVal,
+    newTotal,
+    hasUnavailable: unavailableItems.length > 0,
+    allUnavailable: availableItems.length === 0 && itemsWithAvail.length > 0
+  };
+}
+
+export async function setOrderItemAvailability({ compra, item, disponivel, actorId }) {
+  const code = compra.codigo_rastreio || `CMP-${compra.id}`;
+  // 1. Try native column update if present
+  await safeQuery(
+    supabase
+      .from('itens_compra')
+      .update({
+        disponivel,
+        indisponivel_em: disponivel ? null : new Date().toISOString(),
+        atualizado_por: actorId || null
+      })
+      .eq('id', item.id)
+  );
+
+  // 2. Always persist an authoritative item_disponibilidade tracking event (works across Seller/Client/Admin without schema changes)
+  await recordTrackingEvent({
+    codigo_rastreio: code,
+    tipo_referencia: 'item_disponibilidade',
+    referencia_id: String(item.id),
+    status: disponivel ? 'disponivel' : 'indisponivel',
+    titulo: disponivel
+      ? `Produto marcado como disponível: ${item.nome}`
+      : `Produto marcado como indisponível: ${item.nome}`,
+    descricao: JSON.stringify({
+      compra_id: compra.id,
+      item_id: item.id,
+      nome: item.nome,
+      disponivel
+    }),
+    ator_id: actorId || null
+  });
+}
+
+// ===== Staff ("Funcionário") & Admin Approval Queue Helpers =====
+const STAFF_EVENT_CODE = 'STAFF-APPROVAL';
+const STAFF_ROLE_EVENT_CODE = 'STAFF-ROLES';
+const LOCAL_STAFF_REQ_KEY = 'dumbanengue_staff_reqs_v1';
+
+export function isStaffUser(perfil, authUser) {
+  const role = String(perfil?.role || authUser?.user_metadata?.role || '').toLowerCase();
+  if (role === 'funcionario') return true;
+  if (perfil?.cargo && role !== 'admin' && perfil?.is_funcionario) return true;
+  return false;
+}
+
+export async function registerStaffMarker({ userId, nome, email, numero = '', cargo = 'Operador', ativo = true, adminId = null }) {
+  const payload = { user_id: userId, nome, email, numero, cargo, ativo, criado_por: adminId };
+  await recordTrackingEvent({
+    codigo_rastreio: STAFF_ROLE_EVENT_CODE,
+    tipo_referencia: 'staff_profile',
+    referencia_id: String(userId),
+    status: ativo ? 'ativo' : 'inativo',
+    titulo: `Funcionário: ${nome || email}`,
+    descricao: JSON.stringify(payload),
+    ator_id: adminId || userId
+  });
+}
+
+export async function getStaffDirectoryMap() {
+  const map = new Map();
+  try {
+    const { data, error } = await supabase
+      .from('rastreio_eventos')
+      .select('*')
+      .eq('codigo_rastreio', STAFF_ROLE_EVENT_CODE)
+      .eq('tipo_referencia', 'staff_profile')
+      .order('criado_em', { ascending: true });
+    if (!error && Array.isArray(data)) {
+      data.forEach(ev => {
+        const meta = parseJsonSafe(ev.descricao, null);
+        if (meta?.user_id) map.set(String(meta.user_id), { ...meta, atualizado_em: ev.criado_em });
+      });
+    }
+  } catch { /* ignore */ }
+  return map;
+}
+
+export async function submitStaffApprovalRequest({
+  funcionarioId,
+  funcionarioNome,
+  funcionarioEmail,
+  tipoAcao,
+  entidade,
+  alvoId = null,
+  titulo,
+  detalhes = '',
+  payload = {}
+}) {
+  const reqObj = {
+    funcionario_id: funcionarioId,
+    funcionario_nome: funcionarioNome || 'Funcionário',
+    funcionario_email: funcionarioEmail || '',
+    tipo_acao: tipoAcao, // 'criar' | 'eliminar'
+    entidade, // 'categoria' | 'produto' | 'servico' | 'avaliacao' | 'utilizador'
+    alvo_id: alvoId !== null && alvoId !== undefined ? String(alvoId) : null,
+    titulo,
+    detalhes,
+    payload,
+    status: 'pendente'
+  };
+
+  // Try dedicated table first
+  try {
+    const { data, error } = await supabase.from('solicitacoes_funcionarios').insert(reqObj).select().single();
+    if (!error && data) {
+      await notifyAllAdmins({
+        titulo: `Solicitação de Funcionário: ${titulo}`,
+        mensagem: `${funcionarioNome || funcionarioEmail} solicitou (${tipoAcao} ${entidade}). Requer aprovação do Admin.`,
+        tipo: 'warning',
+        link: 'admin.html?tab=aprovacoes'
+      });
+      await writeSystemLog(funcionarioId, `Solicitação de Funcionário (${tipoAcao})`, `${titulo} — ${detalhes}`);
+      return { data, error: null, source: 'table' };
+    }
+  } catch { /* fallback to event log */ }
+
+  // Resilient fallback via rastreio_eventos
+  const reqId = `STF-${Date.now()}-${Math.random().toString(36).slice(2, 6).toUpperCase()}`;
+  const fullRecord = { ...reqObj, id: reqId, criado_em: new Date().toISOString() };
+  const cached = readLocalCache(LOCAL_STAFF_REQ_KEY);
+  cached.unshift(fullRecord);
+  writeLocalCache(LOCAL_STAFF_REQ_KEY, cached);
+
+  await recordTrackingEvent({
+    codigo_rastreio: STAFF_EVENT_CODE,
+    tipo_referencia: 'staff_request',
+    referencia_id: reqId,
+    status: 'pendente',
+    titulo,
+    descricao: JSON.stringify(fullRecord),
+    ator_id: funcionarioId
+  });
+
+  await notifyAllAdmins({
+    titulo: `Solicitação de Funcionário: ${titulo}`,
+    mensagem: `${funcionarioNome || funcionarioEmail} solicitou (${tipoAcao} ${entidade}). Requer aprovação do Admin.`,
+    tipo: 'warning',
+    link: 'admin.html?tab=aprovacoes'
+  });
+  await writeSystemLog(funcionarioId, `Solicitação de Funcionário (${tipoAcao})`, `${titulo} — ${detalhes}`);
+
+  return { data: fullRecord, error: null, source: 'events' };
+}
+
+export async function listStaffApprovalRequests(funcionarioId = null) {
+  // Try dedicated table first
+  try {
+    let q = supabase.from('solicitacoes_funcionarios').select('*').order('criado_em', { ascending: false });
+    if (funcionarioId) q = q.eq('funcionario_id', funcionarioId);
+    const { data, error } = await q;
+    if (!error && Array.isArray(data)) {
+      return data.map(r => ({ ...r, _source: 'table' }));
+    }
+  } catch { /* fallback to event log */ }
+
+  // Merge remote rastreio_eventos + local cache
+  let remoteEvents = [];
+  try {
+    const { data, error } = await supabase
+      .from('rastreio_eventos')
+      .select('*')
+      .eq('codigo_rastreio', STAFF_EVENT_CODE)
+      .in('tipo_referencia', ['staff_request', 'staff_request_resolution'])
+      .order('criado_em', { ascending: true });
+    if (!error && Array.isArray(data)) remoteEvents = data;
+  } catch { /* ignore */ }
+
+  const reqMap = new Map();
+  const resMap = new Map();
+
+  remoteEvents.forEach(ev => {
+    const meta = parseJsonSafe(ev.descricao, null);
+    if (ev.tipo_referencia === 'staff_request' && meta) {
+      const id = String(meta.id || ev.referencia_id || ev.id);
+      reqMap.set(id, { ...meta, id, criado_em: meta.criado_em || ev.criado_em, _source: 'events' });
+    } else if (ev.tipo_referencia === 'staff_request_resolution' && meta) {
+      const id = String(meta.id || ev.referencia_id);
+      resMap.set(id, meta);
+    }
+  });
+
+  readLocalCache(LOCAL_STAFF_REQ_KEY).forEach(localItem => {
+    const id = String(localItem.id);
+    if (!reqMap.has(id)) reqMap.set(id, { ...localItem, _source: 'events' });
+  });
+
+  const merged = Array.from(reqMap.values()).map(item => {
+    const res = resMap.get(String(item.id));
+    return res ? { ...item, ...res } : item;
+  });
+
+  const filtered = funcionarioId ? merged.filter(r => r.funcionario_id === funcionarioId) : merged;
+  filtered.sort((a, b) => new Date(b.criado_em || 0) - new Date(a.criado_em || 0));
+  return filtered;
+}
+
+export async function resolveStaffApprovalRequest(reqItem, decision, adminId, motivo = '') {
+  const newStatus = decision === 'aprovado' ? 'aprovado' : 'recusado';
+  const resolvidoEm = new Date().toISOString();
+
+  if (reqItem._source === 'table') {
+    await safeQuery(
+      supabase
+        .from('solicitacoes_funcionarios')
+        .update({
+          status: newStatus,
+          aprovado_por: adminId,
+          motivo_recusa: motivo || null,
+          resolvido_em: resolvidoEm
+        })
+        .eq('id', reqItem.id)
+    );
+  } else {
+    await recordTrackingEvent({
+      codigo_rastreio: STAFF_EVENT_CODE,
+      tipo_referencia: 'staff_request_resolution',
+      referencia_id: String(reqItem.id),
+      status: newStatus,
+      titulo: `Solicitação ${newStatus}: ${reqItem.titulo}`,
+      descricao: JSON.stringify({
+        id: reqItem.id,
+        status: newStatus,
+        aprovado_por: adminId,
+        motivo_recusa: motivo || null,
+        resolvido_em: resolvidoEm
+      }),
+      ator_id: adminId
+    });
+    const cached = readLocalCache(LOCAL_STAFF_REQ_KEY).map(item =>
+      String(item.id) === String(reqItem.id)
+        ? { ...item, status: newStatus, aprovado_por: adminId, motivo_recusa: motivo || null, resolvido_em: resolvidoEm }
+        : item
+    );
+    writeLocalCache(LOCAL_STAFF_REQ_KEY, cached);
+  }
+
+  if (reqItem.funcionario_id) {
+    await createNotification({
+      user_id: reqItem.funcionario_id,
+      titulo: `Solicitação ${newStatus === 'aprovado' ? 'Aprovada' : 'Recusada'} pelo Admin`,
+      mensagem: `${reqItem.titulo}${motivo ? ` · Motivo: ${motivo}` : ''}`,
+      tipo: newStatus === 'aprovado' ? 'success' : 'danger',
+      link: 'funcionario.html?tab=solicitacoes_admin'
+    });
+  }
+}

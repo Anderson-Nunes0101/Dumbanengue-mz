@@ -20,6 +20,7 @@
       </span>
     </div>
     <div class="d-flex align-items-center gap-2">
+      <a href="funcionario.html" class="btn btn-outline-info btn-sm"><i class="bi bi-person-badge"></i><span class="d-none d-sm-inline ms-1">Painel Funcionário</span></a>
       <a href="index.html" class="btn btn-outline-light btn-sm"><i class="bi bi-shop"></i><span class="d-none d-sm-inline ms-1">Ver Loja</span></a>
       <a href="rastreio.html" class="btn btn-outline-light btn-sm"><i class="bi bi-geo-alt"></i><span class="d-none d-sm-inline ms-1">Rastreio</span></a>
       <button class="btn btn-outline-danger btn-sm" id="sair"><i class="bi bi-box-arrow-right"></i><span class="d-none d-sm-inline ms-1">Sair</span></button>
@@ -32,6 +33,7 @@
     <aside class="col-lg-3 col-xl-2">
       <div class="admin-sidebar sticky-top" style="top: 68px;" id="tabs">
         <button type="button" class="admin-nav-btn active" data-t="overview"><span><i class="bi bi-grid-1x2 me-2"></i>Visão Geral</span></button>
+        <button type="button" class="admin-nav-btn" data-t="notificacoes"><span><i class="bi bi-bell me-2"></i>Notificações</span><span class="tabular-nums small fw-bold text-info" id="adminNotifBadge">0</span></button>
         <button type="button" class="admin-nav-btn" data-t="aprovacoes"><span><i class="bi bi-check2-square me-2"></i>Aprovações</span><span class="tabular-nums small fw-bold text-warning" id="pendingBadge">0</span></button>
         <button type="button" class="admin-nav-btn" data-t="fretes"><span><i class="bi bi-truck me-2"></i>Fretes ao Vivo</span></button>
         <button type="button" class="admin-nav-btn" data-t="compras"><span><i class="bi bi-bag me-2"></i>Compras</span></button>
@@ -42,6 +44,7 @@
         <button type="button" class="admin-nav-btn" data-t="lojas"><span><i class="bi bi-shop-window me-2"></i>Lojas</span></button>
         <button type="button" class="admin-nav-btn" data-t="categorias"><span><i class="bi bi-tags me-2"></i>Categorias</span></button>
         <hr class="my-2 border-secondary opacity-25">
+        <button type="button" class="admin-nav-btn" data-t="funcionarios"><span><i class="bi bi-person-badge me-2"></i>Funcionários</span></button>
         <button type="button" class="admin-nav-btn" data-t="utilizadores"><span><i class="bi bi-people me-2"></i>Utilizadores</span></button>
         <button type="button" class="admin-nav-btn" data-t="pedidos"><span><i class="bi bi-star me-2"></i>Subscrições</span></button>
         <button type="button" class="admin-nav-btn" data-t="pedidos_loja"><span><i class="bi bi-building me-2"></i>Pedidos Lojas</span></button>
@@ -61,7 +64,7 @@
 
 <!-- Reusable Admin Modal -->
 <div class="modal fade" id="adminModal" tabindex="-1">
-  <div class="modal-dialog modal-dialog-centered">
+  <div class="modal-dialog modal-lg modal-dialog-centered">
     <div class="modal-content">
       <div class="modal-header border-secondary border-opacity-25">
         <h5 class="modal-title" id="adminModalTitle">Editar</h5>

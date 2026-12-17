@@ -73,7 +73,7 @@
 
 <script src="https://cdn.jsdelivr.net/npm/bootstrap@5.3.3/dist/js/bootstrap.bundle.min.js"></script>
 <script type="module">
-import { supabase, showToast } from './js/supabase.js';
+import { supabase, showToast, isStaffUser, getStaffDirectoryMap } from './js/supabase.js';
 
 document.getElementById('formLogin').onsubmit = async e => {
   e.preventDefault();
@@ -95,9 +95,17 @@ document.getElementById('formLogin').onsubmit = async e => {
   }
   const { data: { user } } = await supabase.auth.getUser();
   if (user) {
-    const { data: prof } = await supabase.from('profiles').select('role').eq('id', user.id).maybeSingle();
+    const [{ data: prof }, staffMap] = await Promise.all([
+      supabase.from('profiles').select('role').eq('id', user.id).maybeSingle(),
+      getStaffDirectoryMap()
+    ]);
     if (prof?.role === 'admin') {
       location.href = 'admin.html';
+      return;
+    }
+    const staffMeta = staffMap.get(String(user.id));
+    if (isStaffUser(prof, user) || (staffMeta && staffMeta.ativo !== false)) {
+      location.href = 'funcionario.html';
       return;
     }
   }

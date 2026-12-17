@@ -1,5 +1,6 @@
 import {
   supabase,
+  ASSETS,
   WHATSAPP_ADMIN,
   PRECO_SUBSCRICAO,
   announceText,
@@ -7,9 +8,12 @@ import {
   formatMoney,
   formatDate,
   escapeHtml,
+  safeHref,
   checkAndAutoExpireProfile,
   getUserNotifications,
   createNotification,
+  notifyAllAdmins,
+  writeSystemLog,
   recordTrackingEvent,
   isPurchaseVisibleToSeller,
   isServiceVisibleToSeller,
@@ -18,7 +22,14 @@ import {
   safeQuery,
   safeUpdate,
   openAdminWhatsApp,
-  getUserLocation
+  getUserLocation,
+  fetchProductsMapForItems,
+  extractProductThumb,
+  getOrderAvailabilityMap,
+  resolveOrderItemsWithAvailability,
+  recalculateOrderTotals,
+  setOrderItemAvailability,
+  isStaffUser
 } from './supabase.js';
 import { startCourierGpsBroadcast, stopCourierGpsBroadcast } from './frete.js';
 
@@ -42,6 +53,11 @@ async function carregarPerfil() {
     const nav = document.querySelector('.site-nav-links');
     if (nav && !nav.querySelector('[href="admin.html"]')) {
       nav.insertAdjacentHTML('beforeend', '<a href="admin.html" class="site-nav-link fw-bold text-primary">Painel Admin</a>');
+    }
+  } else if (isStaffUser(perfil, user)) {
+    const nav = document.querySelector('.site-nav-links');
+    if (nav && !nav.querySelector('[href="funcionario.html"]')) {
+      nav.insertAdjacentHTML('beforeend', '<a href="funcionario.html" class="site-nav-link fw-bold text-primary">Painel Funcionário</a>');
     }
   }
 
@@ -178,7 +194,7 @@ async function tabNotificacoes(c) {
               <div class="small text-muted">${escapeHtml(n.mensagem)}</div>
               <div class="small text-muted tabular-nums mt-1">${formatDate(n.criado_em)}</div>
             </div>
-            ${n.link ? `<a href="${escapeHtml(n.link)}" class="btn btn-sm btn-outline-primary">Abrir</a>` : ''}
+            ${n.link ? `<a href="${escapeHtml(safeHref(n.link))}" class="btn btn-sm btn-outline-primary">Abrir</a>` : ''}
           </div>
         </div>`).join('') : '<div class="alert alert-info">Nenhuma notificação no momento.</div>'}
     </div>
@@ -336,12 +352,7 @@ async function tabPublicar(c) {
       return;
     }
 
-    const waServUrl = openAdminWhatsApp([
-      'Olá Admin! Novo serviço publicado no Dumbanengue-mz:',
-      `• Serviço: ${form.get('titulo')}`,
-      `• Vendedor: ${perfil.email || perfil.nome}`
-    ].join('\n'));
-    showToast('Serviço publicado com sucesso!', 'success', true, { label: 'Enviar no WhatsApp', href: waServUrl });
+    showToast('Serviço publicado com sucesso!', 'success', true);
     render('meus');
   };
 }
@@ -509,12 +520,7 @@ async function tabPublicarProduto(c) {
       return;
     }
 
-    const waProdUrl = openAdminWhatsApp([
-      'Olá Admin! Novo produto publicado no Dumbanengue-mz:',
-      `• Produto: ${form.get('nome')}`,
-      `• Vendedor: ${perfil.email || perfil.nome}`
-    ].join('\n'));
-    showToast('Produto publicado com sucesso!', 'success', true, { label: 'Enviar no WhatsApp', href: waProdUrl });
+    showToast('Produto publicado com sucesso!', 'success', true);
     render('meusProdutos');
   };
 }
@@ -910,6 +916,57 @@ async function tabSolicitacoes(c) {
   });
 }
 
+function openOrderCartModal(compra, itemsWithAvail, prodMap, calc, isSellerOrder) {
+  const titleEl = document.getElementById('dashModalTitle');
+  const bodyEl = document.getElementById('dashModalBody');
+  if (!titleEl || !bodyEl) return;
+
+  const code = compra.codigo_rastreio || `CMP-${compra.id}`;
+  titleEl.textContent = `Carrinho do Pedido ${code}`;
+
+  bodyEl.innerHTML = `
+    <div class="d-flex justify-content-between align-items-center flex-wrap gap-2 mb-3 pb-2 border-bottom">
+      <div>
+        <div class="small text-muted">${isSellerOrder ? 'Cliente' : 'Vendedor'}: <strong>${escapeHtml(isSellerOrder ? (compra.cliente?.nome || 'Cliente') : (compra.vendedor?.nome || 'Vendedor'))}</strong></div>
+        ${compra.endereco_entrega ? `<div class="small text-muted"><i class="bi bi-geo-alt me-1"></i>${escapeHtml(compra.endereco_entrega)}</div>` : ''}
+      </div>
+      ${statusBadge(compra.status_rastreio || compra.status || 'pendente')}
+    </div>
+    <div class="d-flex flex-column gap-2 mb-3">
+      ${itemsWithAvail.map(item => {
+        const prod = item.produto_id ? prodMap.get(Number(item.produto_id)) : null;
+        const thumb = extractProductThumb(prod, ASSETS.productFallback);
+        const qty = Number(item.quantidade || 1);
+        const lineTotal = Number(item.preco || 0) * qty;
+        const avail = item.disponivel !== false;
+        return `
+          <div class="d-flex align-items-center gap-3 p-2 rounded-3 border ${avail ? 'bg-white' : 'bg-light opacity-75'}">
+            <img src="${escapeHtml(thumb)}" referrerpolicy="no-referrer" onerror="this.onerror=null;this.src='${ASSETS.productFallback}'" style="width:56px;height:56px;object-fit:cover;border-radius:8px;flex-shrink:0;">
+            <div class="flex-grow-1 min-w-0">
+              <div class="fw-semibold text-truncate ${avail ? '' : 'text-decoration-line-through text-muted'}">${escapeHtml(item.nome)}</div>
+              <div class="small text-muted">
+                ${prod?.tipo_entrega ? `${escapeHtml(prod.tipo_entrega)} · ` : ''}
+                ${formatMoney(item.preco)} × ${qty} = <strong class="tabular-nums">${formatMoney(lineTotal)}</strong>
+              </div>
+            </div>
+            <span class="status-label ${avail ? 'success' : 'danger'}">${avail ? 'Disponível' : 'Indisponível'}</span>
+          </div>`;
+      }).join('')}
+    </div>
+    <div class="p-3 rounded-3" style="background: var(--surface-alt);">
+      <div class="d-flex justify-content-between small mb-1"><span>Subtotal disponível:</span><strong class="tabular-nums">${formatMoney(calc.availableSubtotal)}</strong></div>
+      <div class="d-flex justify-content-between small mb-1"><span>Taxa da plataforma:</span><strong class="tabular-nums">${formatMoney(calc.newTaxa)}</strong></div>
+      <div class="d-flex justify-content-between small mb-2"><span>Frete:</span><strong class="tabular-nums">${formatMoney(calc.freteVal)}</strong></div>
+      <div class="d-flex justify-content-between pt-2 border-top fw-bold text-primary">
+        <span>Total ${calc.hasUnavailable ? 'Recalculado' : 'do Pedido'}:</span>
+        <span class="tabular-nums">${formatMoney(calc.hasUnavailable ? calc.newTotal : Number(compra.valor_total || calc.newTotal))}</span>
+      </div>
+    </div>
+  `;
+
+  new bootstrap.Modal('#dashModal').show();
+}
+
 // CRITICAL APPROVAL GATE: Seller ONLY sees purchases AFTER Admin approves!
 async function tabCompras(c) {
   const { data } = await supabase
@@ -924,12 +981,29 @@ async function tabCompras(c) {
     return false;
   });
 
+  const allItems = filtered.flatMap(cm => cm.itens_compra || []);
+  const allCodes = filtered.map(cm => cm.codigo_rastreio || `CMP-${cm.id}`);
+  const [prodMap, availMap] = await Promise.all([
+    fetchProductsMapForItems(allItems),
+    getOrderAvailabilityMap(allCodes)
+  ]);
+
+  const taxaPercent = Number(systemConfig.taxa_plataforma_percent ?? 10);
+  const orderCtxMap = new Map();
+
   const rows = filtered.map(compra => {
     const isSellerOrder = compra.vendedor_id === user.id && compra.cliente_id !== user.id;
-    const status = String(compra.status_rastreio || compra.status || 'pendente');
+    const status = String(compra.status_rastreio || compra.status || 'pendente').toLowerCase();
     const code = compra.codigo_rastreio || `CMP-${compra.id}`;
-    const total = Number(compra.valor_total || 0);
+    const itemsWithAvail = resolveOrderItemsWithAvailability(compra, availMap);
+    const calc = recalculateOrderTotals(compra, itemsWithAvail, taxaPercent);
+    orderCtxMap.set(String(compra.id), { compra, itemsWithAvail, calc, isSellerOrder });
+
+    const displayTotal = calc.hasUnavailable ? calc.newTotal : Number(compra.valor_total || calc.newTotal);
     const partner = isSellerOrder ? (compra.cliente?.nome || 'Cliente') : (compra.vendedor?.nome || 'Vendedor');
+    const isClosed = ['recusada', 'recusado', 'cancelado', 'entregue', 'concluida'].includes(status);
+    const canSellerToggleAvail = isSellerOrder && !isClosed;
+    const canClientDecide = !isSellerOrder && calc.hasUnavailable && !isClosed;
 
     return `
       <div class="card border-0 shadow-sm mb-3" style="border: 1px solid var(--border-hairline) !important;">
@@ -944,26 +1018,87 @@ async function tabCompras(c) {
                 <span class="tabular-nums">${formatDate(compra.criado_em)}</span>
               </div>
               <strong>${escapeHtml(partner)}</strong>
+              ${isSellerOrder && compra.cliente?.numero ? `<span class="small text-muted ms-2 tabular-nums"><i class="bi bi-telephone me-1"></i>${escapeHtml(compra.cliente.numero)}</span>` : ''}
               ${compra.endereco_entrega ? `<div class="small text-muted"><i class="bi bi-geo-alt me-1"></i>${escapeHtml(compra.endereco_entrega)}</div>` : ''}
             </div>
-            ${statusBadge(status)}
+            <div class="d-flex align-items-center gap-2 flex-wrap">
+              ${statusBadge(status)}
+              <button type="button" class="btn btn-sm btn-outline-secondary btnViewCartDash" data-id="${compra.id}">
+                <i class="bi bi-cart3 me-1"></i>Ver Carrinho (${itemsWithAvail.length})
+              </button>
+            </div>
           </div>
 
-          <div class="rounded-3 p-2 mb-3" style="background: var(--surface-alt);">
-            ${(compra.itens_compra || []).length ? (compra.itens_compra || []).map(item => `
-              <div class="d-flex justify-content-between align-items-center py-1 px-2 border-bottom border-light-subtle small">
-                <span>${escapeHtml(item.nome)}</span>
-                <span class="tabular-nums">${formatMoney(item.preco)} × ${item.quantidade || 1}</span>
-              </div>
-            `).join('') : '<div class="small text-muted px-2">Itens registados no pedido.</div>'}
+          <div class="rounded-3 p-2 mb-3 d-flex flex-column gap-2" style="background: var(--surface-alt);">
+            ${itemsWithAvail.length ? itemsWithAvail.map(item => {
+              const prod = item.produto_id ? prodMap.get(Number(item.produto_id)) : null;
+              const thumb = extractProductThumb(prod, ASSETS.productFallback);
+              const qty = Number(item.quantidade || 1);
+              const lineSub = Number(item.preco || 0) * qty;
+              const avail = item.disponivel !== false;
+              const prodLink = item.produto_id ? `produto.html?produto=${item.produto_id}` : '#';
+              return `
+                <div class="d-flex justify-content-between align-items-center flex-wrap gap-2 p-2 rounded-2 bg-white border ${avail ? '' : 'opacity-75'}">
+                  <div class="d-flex align-items-center gap-2 min-w-0">
+                    <img src="${escapeHtml(thumb)}" referrerpolicy="no-referrer" onerror="this.onerror=null;this.src='${ASSETS.productFallback}'" style="width:46px;height:46px;object-fit:cover;border-radius:8px;flex-shrink:0;">
+                    <div class="min-w-0">
+                      <div class="fw-semibold small text-truncate ${avail ? '' : 'text-decoration-line-through text-muted'}">
+                        ${item.produto_id ? `<a href="${prodLink}" class="text-decoration-none text-dark">${escapeHtml(item.nome)}</a>` : escapeHtml(item.nome)}
+                      </div>
+                      <div class="small text-muted tabular-nums">
+                        ${formatMoney(item.preco)} × ${qty} = <strong>${formatMoney(lineSub)}</strong>
+                        ${prod?.tipo_entrega ? ` · ${escapeHtml(prod.tipo_entrega)}` : ''}
+                      </div>
+                    </div>
+                  </div>
+                  <div class="d-flex align-items-center gap-2 flex-wrap">
+                    <span class="status-label ${avail ? 'success' : 'danger'}">
+                      <i class="bi ${avail ? 'bi-check-circle-fill' : 'bi-x-circle-fill'}"></i>
+                      ${avail ? 'Disponível' : 'Indisponível'}
+                    </span>
+                    ${canSellerToggleAvail ? `
+                      <button type="button" class="btn btn-sm ${avail ? 'btn-outline-danger' : 'btn-outline-success'} btnToggleItemAvail" data-compra="${compra.id}" data-item="${item.id}" data-avail="${avail ? 'false' : 'true'}">
+                        ${avail ? 'Marcar Indisponível' : 'Marcar Disponível'}
+                      </button>` : ''}
+                  </div>
+                </div>`;
+            }).join('') : '<div class="small text-muted px-2">Itens registados no pedido.</div>'}
           </div>
+
+          ${canClientDecide ? `
+            <div class="alert alert-warning mb-3">
+              <div class="fw-bold mb-1"><i class="bi bi-exclamation-triangle-fill me-1"></i>Produto(s) indisponível(is) no pedido</div>
+              <div class="small mb-2">
+                O vendedor informou que <strong>${calc.unavailableItems.map(i => escapeHtml(i.nome)).join(', ')}</strong> não está disponível.
+                ${calc.availableItems.length > 0
+                  ? `Os valores foram recalculados sem os itens indisponíveis: Subtotal <strong>${formatMoney(calc.availableSubtotal)}</strong> + Taxa <strong>${formatMoney(calc.newTaxa)}</strong> + Frete <strong>${formatMoney(calc.freteVal)}</strong> = <strong class="text-dark">${formatMoney(calc.newTotal)}</strong>.`
+                  : 'Todos os produtos deste pedido estão indisponíveis no momento.'}
+              </div>
+              <div class="d-flex gap-2 flex-wrap">
+                ${calc.availableItems.length > 0 ? `
+                  <button type="button" class="btn btn-sm btn-success btnClientKeepOrder" data-id="${compra.id}">
+                    <i class="bi bi-check2-circle me-1"></i>Manter Pedido Atualizado (${formatMoney(calc.newTotal)})
+                  </button>` : ''}
+                <button type="button" class="btn btn-sm btn-danger btnClientCancelOrder" data-id="${compra.id}">
+                  <i class="bi bi-x-circle me-1"></i>Cancelar Pedido
+                </button>
+              </div>
+            </div>` : ''}
+
+          ${isSellerOrder && calc.hasUnavailable && !isClosed ? `
+            <div class="alert alert-info py-2 small mb-3">
+              <i class="bi bi-hourglass-split me-1"></i>Aguardando decisão do cliente (manter pedido atualizado com <strong>${formatMoney(calc.newTotal)}</strong> ou cancelar).
+            </div>` : ''}
 
           <div class="d-flex justify-content-between align-items-center flex-wrap gap-2">
-            <div class="fw-bold tabular-nums text-primary fs-6">Total: ${formatMoney(total)}</div>
+            <div>
+              <div class="fw-bold tabular-nums text-primary fs-6">Total: ${formatMoney(displayTotal)}</div>
+              ${calc.hasUnavailable ? `<div class="small text-muted">Valor recalculado sem itens indisponíveis</div>` : ''}
+            </div>
             <div class="d-flex gap-2 flex-wrap">
-              ${isSellerOrder && status === 'aprovado' ? `<button class="btn btn-sm btn-primary btnOrderStage" data-id="${compra.id}" data-code="${escapeHtml(code)}" data-cli="${compra.cliente_id}" data-stage="em_preparacao">Preparar Pedido</button>` : ''}
-              ${isSellerOrder && status === 'em_preparacao' ? `<button class="btn btn-sm btn-primary btnOrderStage" data-id="${compra.id}" data-code="${escapeHtml(code)}" data-cli="${compra.cliente_id}" data-stage="em_transito">Enviar / Em Trânsito</button>` : ''}
-              ${isSellerOrder && status === 'em_transito' ? `<button class="btn btn-sm btn-success btnOrderStage" data-id="${compra.id}" data-code="${escapeHtml(code)}" data-cli="${compra.cliente_id}" data-stage="entregue">Confirmar Entrega</button>` : ''}
+              ${isSellerOrder && status === 'aprovado' && !calc.hasUnavailable ? `<button class="btn btn-sm btn-primary btnOrderStage" data-id="${compra.id}" data-code="${escapeHtml(code)}" data-cli="${compra.cliente_id}" data-stage="em_preparacao">Preparar Pedido</button>` : ''}
+              ${isSellerOrder && status === 'em_preparacao' && !calc.hasUnavailable ? `<button class="btn btn-sm btn-primary btnOrderStage" data-id="${compra.id}" data-code="${escapeHtml(code)}" data-cli="${compra.cliente_id}" data-stage="em_transito">Enviar / Em Trânsito</button>` : ''}
+              ${isSellerOrder && status === 'em_transito' && !calc.hasUnavailable ? `<button class="btn btn-sm btn-success btnOrderStage" data-id="${compra.id}" data-code="${escapeHtml(code)}" data-cli="${compra.cliente_id}" data-stage="entregue">Confirmar Entrega</button>` : ''}
               <a href="rastreio.html?codigo=${encodeURIComponent(code)}" class="btn btn-sm btn-outline-primary">
                 <i class="bi bi-geo-alt me-1"></i>Rastrear Encomenda
               </a>
@@ -977,11 +1112,229 @@ async function tabCompras(c) {
     <div class="d-flex justify-content-between align-items-center mb-3 flex-wrap gap-2">
       <div>
         <h5 class="mb-0">Compras &amp; Encomendas</h5>
-        <small class="text-muted">${perfil.role === 'vendedor' ? 'Vendedores só visualizam encomendas após aprovação do Admin.' : 'Acompanhe o estado e rastreio das suas compras.'}</small>
+        <small class="text-muted">${perfil.role === 'vendedor' ? 'Veja os produtos dos pedidos aprovados e atualize a disponibilidade em tempo real.' : 'Acompanhe o estado, disponibilidade dos produtos e rastreio das suas compras.'}</small>
       </div>
       <span class="small text-muted tabular-nums">${filtered.length} registo(s)</span>
     </div>
     <div class="tab-animate">${rows || '<div class="alert alert-info">Nenhuma compra registada ainda.</div>'}</div>`;
+
+  document.querySelectorAll('.btnViewCartDash').forEach(btn => {
+    btn.onclick = () => {
+      const ctx = orderCtxMap.get(String(btn.dataset.id));
+      if (!ctx) return;
+      openOrderCartModal(ctx.compra, ctx.itemsWithAvail, prodMap, ctx.calc, ctx.isSellerOrder);
+    };
+  });
+
+  // Seller toggles product availability
+  document.querySelectorAll('.btnToggleItemAvail').forEach(btn => {
+    btn.onclick = async () => {
+      btn.disabled = true;
+      const ctx = orderCtxMap.get(String(btn.dataset.compra));
+      if (!ctx) return;
+      const { compra, itemsWithAvail } = ctx;
+      const targetItem = itemsWithAvail.find(i => String(i.id) === String(btn.dataset.item));
+      if (!targetItem) return;
+
+      const nextAvail = btn.dataset.avail === 'true';
+      const code = compra.codigo_rastreio || `CMP-${compra.id}`;
+
+      await setOrderItemAvailability({
+        compra,
+        item: targetItem,
+        disponivel: nextAvail,
+        actorId: user.id
+      });
+
+      const updatedItems = itemsWithAvail.map(i => String(i.id) === String(targetItem.id) ? { ...i, disponivel: nextAvail } : i);
+      const newCalc = recalculateOrderTotals(compra, updatedItems, taxaPercent);
+
+      const nextStatus = newCalc.hasUnavailable ? 'aguardando_cliente' : 'aprovado';
+      await safeUpdate(
+        'compras',
+        compra.id,
+        {
+          valor_total: newCalc.newTotal,
+          taxa: newCalc.newTaxa,
+          status: nextStatus,
+          status_rastreio: nextStatus
+        },
+        [
+          { valor_total: newCalc.newTotal, taxa: newCalc.newTaxa, status_rastreio: nextStatus },
+          { valor_total: newCalc.newTotal, taxa: newCalc.newTaxa }
+        ]
+      );
+
+      const statusMsg = nextAvail
+        ? `Produto "${targetItem.nome}" marcado novamente como disponível no pedido ${code}. Total: ${formatMoney(newCalc.newTotal)}.`
+        : `Vendedor marcou "${targetItem.nome}" como indisponível no pedido ${code}. Novo total recalculado: ${formatMoney(newCalc.newTotal)}.`;
+
+      if (compra.cliente_id) {
+        await createNotification({
+          user_id: compra.cliente_id,
+          titulo: nextAvail ? `Produto disponível no pedido ${code}` : `Produto indisponível no pedido ${code}`,
+          mensagem: nextAvail
+            ? statusMsg
+            : `${statusMsg} Aceda ao Dashboard para manter o pedido atualizado ou cancelar.`,
+          tipo: nextAvail ? 'info' : 'warning',
+          link: 'dashboard.html?tab=compras'
+        });
+      }
+
+      await notifyAllAdmins({
+        titulo: `Disponibilidade atualizada (${code})`,
+        mensagem: `${perfil.nome || 'Vendedor'}: ${statusMsg}`,
+        tipo: nextAvail ? 'info' : 'warning',
+        link: 'admin.html?tab=compras'
+      });
+
+      await writeSystemLog(user.id, 'Disponibilidade de Produto Atualizada', `${code}: ${targetItem.nome} -> ${nextAvail ? 'Disponível' : 'Indisponível'} (Total: ${formatMoney(newCalc.newTotal)})`);
+
+      showToast(
+        nextAvail ? 'Produto marcado como disponível!' : 'Produto marcado como indisponível. Cliente e Admin notificados!',
+        nextAvail ? 'success' : 'warning',
+        true
+      );
+      tabCompras(c);
+    };
+  });
+
+  // Client keeps updated order (removes unavailable items from cart/order)
+  document.querySelectorAll('.btnClientKeepOrder').forEach(btn => {
+    btn.onclick = async () => {
+      btn.disabled = true;
+      const ctx = orderCtxMap.get(String(btn.dataset.id));
+      if (!ctx) return;
+      const { compra, calc } = ctx;
+      const code = compra.codigo_rastreio || `CMP-${compra.id}`;
+      const removedNames = calc.unavailableItems.map(i => i.nome).join(', ');
+
+      // Eliminate unavailable products from itens_compra
+      for (const unItem of calc.unavailableItems) {
+        await safeQuery(supabase.from('itens_compra').delete().eq('id', unItem.id));
+      }
+
+      const res = await safeUpdate(
+        'compras',
+        compra.id,
+        {
+          valor_total: calc.newTotal,
+          taxa: calc.newTaxa,
+          status: 'aprovado',
+          status_rastreio: 'aprovado',
+          cliente_decisao: 'mantido_atualizado',
+          cliente_decisao_em: new Date().toISOString()
+        },
+        [
+          { valor_total: calc.newTotal, taxa: calc.newTaxa, status: 'aprovado', status_rastreio: 'aprovado' },
+          { valor_total: calc.newTotal, taxa: calc.newTaxa, status: 'aprovado' }
+        ]
+      );
+
+      if (res.error) {
+        showToast('Erro ao atualizar pedido: ' + res.error.message, 'danger');
+        btn.disabled = false;
+        return;
+      }
+
+      await recordTrackingEvent({
+        codigo_rastreio: code,
+        tipo_referencia: 'compra',
+        referencia_id: compra.id,
+        status: 'aprovado',
+        titulo: 'Cliente manteve pedido atualizado com produtos disponíveis',
+        descricao: `Removidos: ${removedNames}. Novo total: ${formatMoney(calc.newTotal)}.`,
+        ator_id: user.id
+      });
+
+      if (compra.vendedor_id) {
+        await createNotification({
+          user_id: compra.vendedor_id,
+          titulo: `Pedido ${code} mantido pelo cliente`,
+          mensagem: `Cliente aceitou manter o pedido apenas com os produtos disponíveis (${formatMoney(calc.newTotal)}). Removido: ${removedNames}.`,
+          tipo: 'success',
+          link: 'dashboard.html?tab=compras'
+        });
+      }
+
+      await notifyAllAdmins({
+        titulo: `Cliente manteve pedido atualizado (${code})`,
+        mensagem: `Produtos indisponíveis eliminados (${removedNames}). Novo total confirmado: ${formatMoney(calc.newTotal)}.`,
+        tipo: 'info',
+        link: 'admin.html?tab=compras'
+      });
+
+      await writeSystemLog(user.id, 'Cliente Manteve Pedido Atualizado', `${code}: removidos [${removedNames}], novo total ${formatMoney(calc.newTotal)}`);
+      showToast('Pedido atualizado mantido! O vendedor e o Admin foram notificados.', 'success', true);
+      tabCompras(c);
+    };
+  });
+
+  // Client cancels order due to unavailability
+  document.querySelectorAll('.btnClientCancelOrder').forEach(btn => {
+    btn.onclick = async () => {
+      btn.disabled = true;
+      const ctx = orderCtxMap.get(String(btn.dataset.id));
+      if (!ctx) return;
+      const { compra, calc } = ctx;
+      const code = compra.codigo_rastreio || `CMP-${compra.id}`;
+      const unNames = calc.unavailableItems.map(i => i.nome).join(', ');
+
+      const res = await safeUpdate(
+        'compras',
+        compra.id,
+        {
+          status: 'cancelado',
+          status_rastreio: 'cancelado',
+          cliente_decisao: 'cancelado',
+          cliente_decisao_em: new Date().toISOString()
+        },
+        [
+          { status: 'cancelado', status_rastreio: 'cancelado' },
+          { status: 'cancelado' }
+        ]
+      );
+
+      if (res.error) {
+        showToast('Erro ao cancelar pedido: ' + res.error.message, 'danger');
+        btn.disabled = false;
+        return;
+      }
+
+      await safeQuery(supabase.from('fretes').update({ status: 'cancelado' }).eq('compra_id', compra.id));
+
+      await recordTrackingEvent({
+        codigo_rastreio: code,
+        tipo_referencia: 'compra',
+        referencia_id: compra.id,
+        status: 'cancelado',
+        titulo: 'Pedido cancelado pelo cliente após indisponibilidade',
+        descricao: unNames ? `Itens indisponíveis: ${unNames}` : '',
+        ator_id: user.id
+      });
+
+      if (compra.vendedor_id) {
+        await createNotification({
+          user_id: compra.vendedor_id,
+          titulo: `Pedido ${code} cancelado pelo cliente`,
+          mensagem: `O cliente optou por cancelar o pedido devido à indisponibilidade de: ${unNames}.`,
+          tipo: 'danger',
+          link: 'dashboard.html?tab=compras'
+        });
+      }
+
+      await notifyAllAdmins({
+        titulo: `Pedido cancelado pelo cliente (${code})`,
+        mensagem: `Cliente cancelou o pedido após indisponibilidade de: ${unNames}.`,
+        tipo: 'danger',
+        link: 'admin.html?tab=compras'
+      });
+
+      await writeSystemLog(user.id, 'Cliente Cancelou Pedido', `${code}: cancelado por indisponibilidade [${unNames}]`);
+      showToast('Pedido cancelado. Vendedor e Admin foram notificados.', 'warning', true);
+      tabCompras(c);
+    };
+  });
 
   document.querySelectorAll('.btnOrderStage').forEach(btn => {
     btn.onclick = async () => {

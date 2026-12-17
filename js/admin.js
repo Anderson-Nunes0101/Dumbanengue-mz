@@ -1,16 +1,29 @@
 import {
   supabase,
+  ASSETS,
+  createIsolatedSupabaseClient,
   formatDate,
   formatMoney,
   escapeHtml,
+  safeHref,
   showToast,
   getSystemConfig,
   saveSystemConfig,
   recordTrackingEvent,
   createNotification,
+  getUserNotifications,
   getStatusMeta,
   safeQuery,
   safeUpdate,
+  fetchProductsMapForItems,
+  extractProductThumb,
+  getOrderAvailabilityMap,
+  resolveOrderItemsWithAvailability,
+  recalculateOrderTotals,
+  registerStaffMarker,
+  getStaffDirectoryMap,
+  listStaffApprovalRequests,
+  resolveStaffApprovalRequest,
   MAPUTO_CENTER
 } from './supabase.js';
 import {
@@ -52,15 +65,88 @@ async function logAdminAction(acao, detalhes = '') {
 
 async function refreshPendingBadge() {
   try {
-    const [{ count: cCompras }, { count: cSols }, { count: cFretes }] = await Promise.all([
+    const [{ count: cCompras }, { count: cSols }, { count: cFretes }, staffReqs] = await Promise.all([
       safeQuery(supabase.from('compras').select('*', { count: 'exact', head: true }).in('status', ['pendente', 'aguardando_aprovacao']), { count: 0 }),
       safeQuery(supabase.from('solicitacoes').select('*', { count: 'exact', head: true }).in('status', ['pendente', 'aguardando_aprovacao']), { count: 0 }),
-      safeQuery(supabase.from('fretes').select('*', { count: 'exact', head: true }).eq('status', 'aguardando_aprovacao'), { count: 0 })
+      safeQuery(supabase.from('fretes').select('*', { count: 'exact', head: true }).eq('status', 'aguardando_aprovacao'), { count: 0 }),
+      listStaffApprovalRequests()
     ]);
-    const total = (cCompras || 0) + (cSols || 0) + (cFretes || 0);
+    const cStaff = (staffReqs || []).filter(r => r.status === 'pendente').length;
+    const total = (cCompras || 0) + (cSols || 0) + (cFretes || 0) + cStaff;
     const el = document.getElementById('pendingBadge');
     if (el) el.textContent = String(total);
   } catch { /* ignore */ }
+}
+
+async function refreshAdminNotifBadge() {
+  try {
+    if (!user) return;
+    const list = await getUserNotifications(user.id);
+    const unread = (list || []).filter(n => !n.lida).length;
+    const el = document.getElementById('adminNotifBadge');
+    if (el) el.textContent = String(unread);
+  } catch { /* ignore */ }
+}
+
+function openOrderCartAdminModal(compra, prodMap, availMap, taxaPercent = 10) {
+  const code = compra.codigo_rastreio || `CMP-${compra.id}`;
+  const itemsWithAvail = resolveOrderItemsWithAvailability(compra, availMap);
+  const calc = recalculateOrderTotals(compra, itemsWithAvail, taxaPercent);
+  const status = String(compra.status_rastreio || compra.status || 'pendente');
+
+  const bodyHtml = `
+    <div class="d-flex justify-content-between align-items-start flex-wrap gap-2 mb-3 pb-2 border-bottom border-secondary border-opacity-25">
+      <div>
+        <div class="small text-secondary tabular-nums">${escapeHtml(code)} · ${formatDate(compra.criado_em)}</div>
+        <div>Cliente: <strong>${escapeHtml(compra.cliente?.nome || 'Cliente')}</strong> ${compra.cliente?.email ? `<small class="text-secondary">(${escapeHtml(compra.cliente.email)})</small>` : ''}</div>
+        <div>Vendedor: <strong>${escapeHtml(compra.vendedor?.nome || '—')}</strong> ${compra.vendedor?.email ? `<small class="text-secondary">(${escapeHtml(compra.vendedor.email)})</small>` : ''}</div>
+        ${compra.endereco_entrega ? `<div class="small text-secondary mt-1"><i class="bi bi-geo-alt me-1"></i>${escapeHtml(compra.endereco_entrega)}</div>` : ''}
+      </div>
+      ${statusPill(status)}
+    </div>
+
+    ${calc.hasUnavailable ? `
+      <div class="alert alert-warning py-2 small mb-3">
+        <i class="bi bi-exclamation-triangle-fill me-1"></i>
+        Existem produtos marcados como indisponíveis neste pedido. Os preços abaixo refletem o recálculo automático.
+      </div>` : ''}
+
+    <div class="d-flex flex-column gap-2 mb-3" style="max-height: 320px; overflow: auto;">
+      ${itemsWithAvail.length ? itemsWithAvail.map(item => {
+        const prod = item.produto_id ? prodMap.get(Number(item.produto_id)) : null;
+        const thumb = extractProductThumb(prod, ASSETS.productFallback);
+        const qty = Number(item.quantidade || 1);
+        const lineSub = Number(item.preco || 0) * qty;
+        const avail = item.disponivel !== false;
+        return `
+          <div class="d-flex justify-content-between align-items-center gap-3 p-2 rounded-3 border border-secondary border-opacity-25 ${avail ? '' : 'opacity-75'}">
+            <div class="d-flex align-items-center gap-2 min-w-0">
+              <img src="${escapeHtml(thumb)}" referrerpolicy="no-referrer" onerror="this.onerror=null;this.src='${ASSETS.productFallback}'" style="width:52px;height:52px;object-fit:cover;border-radius:8px;flex-shrink:0;">
+              <div class="min-w-0">
+                <div class="fw-semibold text-truncate ${avail ? '' : 'text-decoration-line-through text-secondary'}">${escapeHtml(item.nome)}</div>
+                <div class="small text-secondary tabular-nums">
+                  ${prod?.tipo_entrega ? `${escapeHtml(prod.tipo_entrega)} · ` : ''}
+                  ${formatMoney(item.preco)} × ${qty} = <strong class="text-light">${formatMoney(lineSub)}</strong>
+                </div>
+              </div>
+            </div>
+            <span class="status-label ${avail ? 'success' : 'danger'}">${avail ? 'Disponível' : 'Indisponível'}</span>
+          </div>`;
+      }).join('') : '<p class="text-secondary small mb-0">Nenhum produto registado neste carrinho.</p>'}
+    </div>
+
+    <div class="p-3 rounded-3" style="background: rgba(255,255,255,0.04); border: 1px solid rgba(255,255,255,0.1);">
+      <div class="d-flex justify-content-between small mb-1"><span class="text-secondary">Subtotal disponível:</span><strong class="tabular-nums">${formatMoney(calc.availableSubtotal)}</strong></div>
+      <div class="d-flex justify-content-between small mb-1"><span class="text-secondary">Taxa da plataforma (${taxaPercent}%):</span><strong class="tabular-nums">${formatMoney(calc.newTaxa)}</strong></div>
+      <div class="d-flex justify-content-between small mb-2"><span class="text-secondary">Frete:</span><strong class="tabular-nums">${formatMoney(calc.freteVal)}</strong></div>
+      <div class="d-flex justify-content-between pt-2 border-top border-secondary border-opacity-25 fw-bold text-success">
+        <span>Total ${calc.hasUnavailable ? 'Recalculado' : 'do Pedido'}:</span>
+        <span class="tabular-nums">${formatMoney(calc.hasUnavailable ? calc.newTotal : Number(compra.valor_total || calc.newTotal))}</span>
+      </div>
+    </div>
+  `;
+
+  openModal(`Carrinho do Pedido ${code}`, bodyHtml);
 }
 
 async function runAutomaticSubscriptionSweep() {
@@ -102,7 +188,9 @@ async function runAutomaticSubscriptionSweep() {
 
 function rota(t) {
   refreshPendingBadge();
+  refreshAdminNotifBadge();
   if (t === 'overview') return renderOverview();
+  if (t === 'notificacoes') return renderNotificacoes();
   if (t === 'aprovacoes') return renderAprovacoes();
   if (t === 'fretes') return renderFretes();
   if (t === 'servicos') return renderServicos();
@@ -110,6 +198,7 @@ function rota(t) {
   if (t === 'lojas') return renderLojas();
   if (t === 'categorias') return renderCategorias();
   if (t === 'compras') return renderCompras();
+  if (t === 'funcionarios') return renderFuncionarios();
   if (t === 'utilizadores') return renderUsers();
   if (t === 'pedidos') return renderPedidos();
   if (t === 'pedidos_loja') return renderPedidosLoja();
@@ -258,23 +347,85 @@ async function renderOverview() {
   }
 }
 
-// 2. CENTRAL DE APROVAÇÕES (Admin aprova antes de liberar ao vendedor!)
+// 2. CENTRAL DE APROVAÇÕES (Admin aprova antes de liberar ao vendedor + solicitações de funcionários)
+async function executeApprovedStaffRequest(reqItem) {
+  const payload = reqItem.payload || {};
+  const ent = String(reqItem.entidade || '').toLowerCase();
+  const acao = String(reqItem.tipo_acao || '').toLowerCase();
+
+  if (acao === 'criar' && ent === 'categoria') {
+    const { error } = await supabase.from('categorias').insert({ nome: payload.nome });
+    if (error) return { error };
+  } else if (acao === 'eliminar' && ent === 'categoria') {
+    const { error } = await supabase.from('categorias').delete().eq('id', Number(reqItem.alvo_id));
+    if (error) return { error };
+  } else if (acao === 'criar' && ent === 'produto') {
+    const { error } = await supabase.from('produtos').insert({
+      vendedor_id: payload.vendedor_id || user.id,
+      nome: payload.nome,
+      descricao: payload.descricao || '',
+      preco: Number(payload.preco || 0),
+      categoria_id: payload.categoria_id ? Number(payload.categoria_id) : null,
+      tipo_entrega: payload.tipo_entrega || 'imediata',
+      fotos: payload.fotos || [],
+      ativo: true
+    });
+    if (error) return { error };
+  } else if (acao === 'eliminar' && ent === 'produto') {
+    const { error } = await supabase.from('produtos').delete().eq('id', Number(reqItem.alvo_id));
+    if (error) return { error };
+  } else if (acao === 'criar' && ent === 'servico') {
+    const { error } = await supabase.from('servicos').insert({
+      vendedor_id: payload.vendedor_id || user.id,
+      titulo: payload.titulo,
+      descricao: payload.descricao || '',
+      preco: payload.preco ? Number(payload.preco) : null,
+      categoria_id: payload.categoria_id ? Number(payload.categoria_id) : null,
+      endereco: payload.endereco || '',
+      fotos: payload.fotos || [],
+      ativo: true
+    });
+    if (error) return { error };
+  } else if (acao === 'eliminar' && ent === 'servico') {
+    const { error } = await supabase.from('servicos').delete().eq('id', reqItem.alvo_id);
+    if (error) return { error };
+  } else if (acao === 'eliminar' && ent === 'avaliacao') {
+    const { error } = await supabase.from('avaliacoes').delete().eq('id', reqItem.alvo_id);
+    if (error) return { error };
+  } else if (acao === 'eliminar' && ent === 'utilizador') {
+    const { error } = await safeUpdate('profiles', reqItem.alvo_id, { ativo: false }, { subscricao_ativa: false });
+    if (error) return { error };
+  }
+  return { error: null };
+}
+
 async function renderAprovacoes() {
-  const [{ data: comprasPend = [] }, { data: solsPend = [] }, { data: fretesPend = [] }] = await Promise.all([
+  const [{ data: comprasPend = [] }, { data: solsPend = [] }, { data: fretesPend = [] }, staffReqs, cfg] = await Promise.all([
     safeQuery(supabase.from('compras').select('*, itens_compra(*), cliente:cliente_id(nome,email), vendedor:vendedor_id(nome,email)').in('status', ['pendente', 'aguardando_aprovacao']).order('criado_em', { ascending: false }), { data: [] }),
     safeQuery(supabase.from('solicitacoes').select('*, servicos(titulo), profiles:cliente_id(nome,email), vendedor:vendedor_id(nome,email)').in('status', ['pendente', 'aguardando_aprovacao']).order('criado_em', { ascending: false }), { data: [] }),
-    safeQuery(supabase.from('fretes').select('*, cliente:cliente_id(nome)').eq('status', 'aguardando_aprovacao').order('criado_em', { ascending: false }), { data: [] })
+    safeQuery(supabase.from('fretes').select('*, cliente:cliente_id(nome)').eq('status', 'aguardando_aprovacao').order('criado_em', { ascending: false }), { data: [] }),
+    listStaffApprovalRequests(),
+    getSystemConfig()
   ]);
+
+  const staffPend = (staffReqs || []).filter(r => r.status === 'pendente');
+  const allItems = (comprasPend || []).flatMap(c => c.itens_compra || []);
+  const allCodes = (comprasPend || []).map(c => c.codigo_rastreio || `CMP-${c.id}`);
+  const [prodMap, availMap] = await Promise.all([
+    fetchProductsMapForItems(allItems),
+    getOrderAvailabilityMap(allCodes)
+  ]);
+  const taxaPercent = Number(cfg.taxa_plataforma_percent ?? 10);
 
   const total = (comprasPend?.length || 0) + (solsPend?.length || 0) + (fretesPend?.length || 0);
 
   document.getElementById('conteudo').innerHTML = `
     <div class="d-flex justify-content-between align-items-center flex-wrap gap-2 mb-4">
       <div>
-        <h3 class="mb-1">Central de Aprovações (Pré-Vendedor)</h3>
-        <p class="text-secondary small mb-0">Vendedores só visualizam estes pedidos de produtos, serviços e fretes após sua aprovação.</p>
+        <h3 class="mb-1">Central de Aprovações (Pré-Vendedor &amp; Funcionários)</h3>
+        <p class="text-secondary small mb-0">Vendedores só visualizam pedidos após sua aprovação. Criações e eliminações de funcionários também exigem aprovação.</p>
       </div>
-      ${total > 0 ? `<button class="btn btn-success btn-sm" id="btnApproveAll"><i class="bi bi-check-all me-1"></i>Aprovar Todos (${total})</button>` : ''}
+      ${total > 0 ? `<button class="btn btn-success btn-sm" id="btnApproveAll"><i class="bi bi-check-all me-1"></i>Aprovar Todos Pedidos (${total})</button>` : ''}
     </div>
 
     <div class="row g-4 tab-animate">
@@ -283,6 +434,7 @@ async function renderAprovacoes() {
           <h6 class="mb-3"><i class="bi bi-bag text-warning me-2"></i>Compras de Produtos Pendentes (${comprasPend?.length || 0})</h6>
           ${(comprasPend || []).length ? comprasPend.map(c => {
             const code = c.codigo_rastreio || `CMP-${c.id}`;
+            const itemCount = (c.itens_compra || []).length;
             return `
               <div class="border border-secondary border-opacity-25 rounded-3 p-3 mb-2">
                 <div class="d-flex justify-content-between align-items-start flex-wrap gap-2">
@@ -293,7 +445,8 @@ async function renderAprovacoes() {
                   </div>
                   <div class="text-end">
                     <div class="fw-bold tabular-nums text-success mb-2">${formatMoney(c.valor_total)}</div>
-                    <div class="d-flex gap-2">
+                    <div class="d-flex gap-2 flex-wrap justify-content-end">
+                      <button class="btn btn-sm btn-outline-info btnVerCarrinhoCompra" data-id="${c.id}"><i class="bi bi-cart3 me-1"></i>Ver Carrinho (${itemCount})</button>
                       <button class="btn btn-sm btn-success btnAprCompra" data-id="${c.id}" data-code="${escapeHtml(code)}" data-cli="${c.cliente_id}" data-vend="${c.vendedor_id || ''}">Aprovar &amp; Liberar</button>
                       <button class="btn btn-sm btn-outline-danger btnRecCompra" data-id="${c.id}" data-code="${escapeHtml(code)}" data-cli="${c.cliente_id}">Recusar</button>
                     </div>
@@ -301,6 +454,29 @@ async function renderAprovacoes() {
                 </div>
               </div>`;
           }).join('') : '<p class="text-secondary small mb-0">Nenhuma compra pendente.</p>'}
+        </div>
+      </div>
+
+      <div class="col-12">
+        <div class="admin-surface p-3 p-md-4">
+          <h6 class="mb-3"><i class="bi bi-person-badge text-warning me-2"></i>Solicitações de Funcionários — Criação / Eliminação (${staffPend.length})</h6>
+          ${staffPend.length ? staffPend.map(r => `
+            <div class="border border-secondary border-opacity-25 rounded-3 p-3 mb-2">
+              <div class="d-flex justify-content-between align-items-start flex-wrap gap-2">
+                <div>
+                  <div class="small text-secondary tabular-nums">${formatDate(r.criado_em)} · Por: <strong>${escapeHtml(r.funcionario_nome || r.funcionario_email || 'Funcionário')}</strong></div>
+                  <div class="fw-bold">
+                    <span class="badge ${r.tipo_acao === 'eliminar' ? 'bg-danger' : 'bg-primary'} me-1 text-uppercase">${escapeHtml(r.tipo_acao)}</span>
+                    ${escapeHtml(r.titulo)}
+                  </div>
+                  ${r.detalhes ? `<div class="small text-secondary mt-1">${escapeHtml(r.detalhes)}</div>` : ''}
+                </div>
+                <div class="d-flex gap-2">
+                  <button class="btn btn-sm btn-success btnAprStaffReq" data-id="${escapeHtml(String(r.id))}">Aprovar &amp; Executar</button>
+                  <button class="btn btn-sm btn-outline-danger btnRecStaffReq" data-id="${escapeHtml(String(r.id))}">Recusar</button>
+                </div>
+              </div>
+            </div>`).join('') : '<p class="text-secondary small mb-0">Nenhuma solicitação pendente de funcionários.</p>'}
         </div>
       </div>
 
@@ -348,6 +524,49 @@ async function renderAprovacoes() {
       </div>
     </div>
   `;
+
+  document.querySelectorAll('.btnVerCarrinhoCompra').forEach(b => b.onclick = () => {
+    const compra = (comprasPend || []).find(x => String(x.id) === String(b.dataset.id));
+    if (compra) openOrderCartAdminModal(compra, prodMap, availMap, taxaPercent);
+  });
+
+  document.querySelectorAll('.btnAprStaffReq').forEach(b => b.onclick = async () => {
+    b.disabled = true;
+    const reqItem = staffPend.find(x => String(x.id) === String(b.dataset.id));
+    if (!reqItem) return;
+    const execRes = await executeApprovedStaffRequest(reqItem);
+    if (execRes.error) {
+      showToast('Erro ao executar ação do funcionário: ' + execRes.error.message, 'danger');
+      b.disabled = false;
+      return;
+    }
+    await resolveStaffApprovalRequest(reqItem, 'aprovado', user.id);
+    await logAdminAction('Solicitação de Funcionário Aprovada', `${reqItem.titulo} (${reqItem.funcionario_nome || ''})`);
+    showToast('Ação de funcionário aprovada e executada!', 'success');
+    await refreshPendingBadge();
+    renderAprovacoes();
+  });
+
+  document.querySelectorAll('.btnRecStaffReq').forEach(b => b.onclick = () => {
+    const reqItem = staffPend.find(x => String(x.id) === String(b.dataset.id));
+    if (!reqItem) return;
+    openModal('Recusar Solicitação de Funcionário', `
+      <form id="formRecStaff">
+        <textarea class="form-control mb-3" name="motivo" rows="3" placeholder="Motivo da recusa..." required></textarea>
+        <button class="btn btn-danger w-100" type="submit">Confirmar Recusa</button>
+      </form>`, (modal) => {
+      document.getElementById('formRecStaff').onsubmit = async e => {
+        e.preventDefault();
+        const motivo = new FormData(e.target).get('motivo');
+        await resolveStaffApprovalRequest(reqItem, 'recusado', user.id, motivo);
+        await logAdminAction('Solicitação de Funcionário Recusada', `${reqItem.titulo}: ${motivo}`);
+        modal.hide();
+        showToast('Solicitação recusada.', 'warning');
+        await refreshPendingBadge();
+        renderAprovacoes();
+      };
+    });
+  });
 
   async function approveCompra(id, code, cliId, vendId) {
     const res = await safeUpdate(
@@ -978,16 +1197,30 @@ async function renderCategorias() {
   });
 }
 
-// 8. COMPRAS (All purchases + stage management)
+// 8. COMPRAS (All purchases + stage management + Cart viewer + unavailability tracking)
 async function renderCompras() {
-  const { data } = await supabase.from('compras')
-    .select('*, itens_compra(*), cliente:cliente_id(nome,email), vendedor:vendedor_id(nome,email)')
-    .order('criado_em', { ascending: false });
+  const [{ data }, cfg] = await Promise.all([
+    supabase.from('compras')
+      .select('*, itens_compra(*), cliente:cliente_id(nome,email), vendedor:vendedor_id(nome,email)')
+      .order('criado_em', { ascending: false }),
+    getSystemConfig()
+  ]);
+
+  const allItems = (data || []).flatMap(c => c.itens_compra || []);
+  const allCodes = (data || []).map(c => c.codigo_rastreio || `CMP-${c.id}`);
+  const [prodMap, availMap] = await Promise.all([
+    fetchProductsMapForItems(allItems),
+    getOrderAvailabilityMap(allCodes)
+  ]);
+  const taxaPercent = Number(cfg.taxa_plataforma_percent ?? 10);
 
   document.getElementById('conteudo').innerHTML = `
     <h4 class="mb-3">Compras (${data?.length || 0})</h4>
     ${(data || []).map(c => {
       const code = c.codigo_rastreio || `CMP-${c.id}`;
+      const itemsWithAvail = resolveOrderItemsWithAvailability(c, availMap);
+      const calc = recalculateOrderTotals(c, itemsWithAvail, taxaPercent);
+      const st = c.status_rastreio || c.status || 'pendente';
       return `
         <div class="admin-surface p-3 mb-3">
           <div class="d-flex justify-content-between align-items-start flex-wrap gap-2">
@@ -995,11 +1228,26 @@ async function renderCompras() {
               <div class="small text-secondary tabular-nums">${escapeHtml(code)} · ${formatDate(c.criado_em)}</div>
               <strong>${escapeHtml(c.cliente?.nome || 'Cliente')}</strong> → Vendedor: <strong>${escapeHtml(c.vendedor?.nome || '—')}</strong>
             </div>
-            ${statusPill(c.status_rastreio || c.status || 'pendente')}
+            <div class="d-flex align-items-center gap-2 flex-wrap">
+              ${statusPill(st)}
+              <button class="btn btn-sm btn-outline-info btnVerCarrinhoCompraList" data-id="${c.id}">
+                <i class="bi bi-cart3 me-1"></i>Ver Carrinho (${itemsWithAvail.length})
+              </button>
+            </div>
           </div>
-          <div class="small text-secondary mt-2">${(c.itens_compra || []).map(item => `${escapeHtml(item.nome)} ×${item.quantidade || 1} (${formatMoney(item.preco)})`).join(' · ')}</div>
+          <div class="small text-secondary mt-2">
+            ${itemsWithAvail.map(item => `
+              <span class="${item.disponivel === false ? 'text-danger text-decoration-line-through' : ''}">
+                ${escapeHtml(item.nome)} ×${item.quantidade || 1} (${formatMoney(item.preco)})${item.disponivel === false ? ' [INDISPONÍVEL]' : ''}
+              </span>`).join(' · ')}
+          </div>
+          ${calc.hasUnavailable ? `
+            <div class="small text-warning mt-2">
+              <i class="bi bi-exclamation-triangle me-1"></i>Itens indisponíveis detetados · Total recalculado: <strong>${formatMoney(calc.newTotal)}</strong>
+              ${c.cliente_decisao ? ` · Decisão do cliente: <strong>${escapeHtml(c.cliente_decisao)}</strong>` : ' · Aguardando decisão do cliente'}
+            </div>` : ''}
           <div class="d-flex justify-content-between align-items-center flex-wrap gap-2 mt-3 pt-2 border-top border-secondary border-opacity-25">
-            <strong class="tabular-nums text-success">Total: ${formatMoney(c.valor_total)}</strong>
+            <strong class="tabular-nums text-success">Total: ${formatMoney(calc.hasUnavailable ? calc.newTotal : c.valor_total)}</strong>
             <div class="d-flex gap-2 flex-wrap">
               ${['pendente', 'aguardando_aprovacao'].includes(String(c.status || '').toLowerCase()) ? `<button class="btn btn-sm btn-success btnAprovarCompra" data-id="${c.id}" data-code="${escapeHtml(code)}" data-cli="${c.cliente_id}" data-vend="${c.vendedor_id || ''}">Aprovar &amp; Liberar</button>` : ''}
               <a href="rastreio.html?codigo=${encodeURIComponent(code)}" target="_blank" class="btn btn-sm btn-outline-light">Rastreio</a>
@@ -1008,6 +1256,11 @@ async function renderCompras() {
           </div>
         </div>`;
     }).join('') || '<p class="text-secondary">Sem compras.</p>'}`;
+
+  document.querySelectorAll('.btnVerCarrinhoCompraList').forEach(b => b.onclick = () => {
+    const compra = (data || []).find(x => String(x.id) === String(b.dataset.id));
+    if (compra) openOrderCartAdminModal(compra, prodMap, availMap, taxaPercent);
+  });
 
   document.querySelectorAll('.btnAprovarCompra').forEach(b => b.onclick = async () => {
     b.disabled = true;
@@ -1065,6 +1318,7 @@ async function renderUsers() {
           <option value="cliente">Cliente</option>
           <option value="vendedor">Vendedor</option>
           <option value="entregador">Entregador</option>
+          <option value="funcionario">Funcionário</option>
           <option value="admin">Admin</option>
         </select>
         <input type="search" id="searchUser" class="form-control form-control-sm" style="width:230px;" placeholder="Pesquisar nome ou email...">
@@ -1108,7 +1362,7 @@ async function renderUsers() {
           <div class="mb-2">
             <label class="form-label small">Role</label>
             <select class="form-select" name="role">
-              ${['cliente', 'vendedor', 'entregador', 'admin'].map(r => `<option value="${r}" ${u.role === r ? 'selected' : ''}>${r}</option>`).join('')}
+              ${['cliente', 'vendedor', 'entregador', 'funcionario', 'admin'].map(r => `<option value="${r}" ${u.role === r ? 'selected' : ''}>${r}</option>`).join('')}
             </select>
           </div>
           <div class="mb-2">
@@ -1527,6 +1781,224 @@ async function renderSqlAndLogs() {
   };
 }
 
+// 17. NOTIFICAÇÕES & ALERTAS DO ADMIN
+async function renderNotificacoes() {
+  const list = await getUserNotifications(user.id);
+  document.getElementById('conteudo').innerHTML = `
+    <div class="d-flex justify-content-between align-items-center flex-wrap gap-2 mb-3">
+      <div>
+        <h4 class="mb-1">Notificações &amp; Alertas do Sistema</h4>
+        <p class="text-secondary small mb-0">Todas as alterações de disponibilidade, recálculos, cancelamentos e pedidos de funcionários aparecem aqui.</p>
+      </div>
+      ${list.some(n => !n.lida) ? '<button class="btn btn-sm btn-outline-info" id="btnAdminReadAll">Marcar todas como lidas</button>' : ''}
+    </div>
+    <div class="tab-animate">
+      ${list.length ? list.map(n => `
+        <div class="admin-surface p-3 mb-2 d-flex justify-content-between align-items-start gap-3">
+          <div>
+            <div class="fw-semibold">${escapeHtml(n.titulo)} ${!n.lida ? '<span class="badge bg-info text-dark ms-1">Nova</span>' : ''}</div>
+            <div class="small text-secondary mt-1">${escapeHtml(n.mensagem)}</div>
+            <div class="small text-secondary tabular-nums mt-1" style="font-size:0.75rem;">${formatDate(n.criado_em)}</div>
+          </div>
+          ${n.link ? `<a href="${escapeHtml(safeHref(n.link))}" class="btn btn-sm btn-outline-light">Abrir</a>` : ''}
+        </div>`).join('') : '<div class="admin-surface p-4 text-secondary">Nenhuma notificação no momento.</div>'}
+    </div>`;
+
+  const btnRead = document.getElementById('btnAdminReadAll');
+  if (btnRead) {
+    btnRead.onclick = async () => {
+      await safeQuery(supabase.from('notificacoes').update({ lida: true }).eq('user_id', user.id));
+      await refreshAdminNotifBadge();
+      renderNotificacoes();
+    };
+  }
+}
+
+// 18. FUNCIONÁRIOS (Criar funcionário + Promover utilizador + Gerir equipa)
+async function renderFuncionarios() {
+  const [{ data: allProfiles = [] }, staffMap] = await Promise.all([
+    safeQuery(supabase.from('profiles').select('*').order('criado_em', { ascending: false }), { data: [] }),
+    getStaffDirectoryMap()
+  ]);
+
+  const staffList = (allProfiles || []).filter(p => {
+    const marker = staffMap.get(String(p.id));
+    return p.role === 'funcionario' || (marker && marker.ativo !== false);
+  });
+
+  const nonStaffUsers = (allProfiles || []).filter(p => p.role !== 'admin' && p.role !== 'funcionario');
+
+  document.getElementById('conteudo').innerHTML = `
+    <div class="d-flex justify-content-between align-items-center flex-wrap gap-2 mb-4">
+      <div>
+        <h4 class="mb-1">Gestão de Funcionários (${staffList.length})</h4>
+        <p class="text-secondary small mb-0">Crie contas para funcionários acederem ao painel auxiliar. Criações e eliminações feitas por eles requerem sua aprovação.</p>
+      </div>
+      <a href="funcionario.html" target="_blank" class="btn btn-sm btn-outline-info"><i class="bi bi-box-arrow-up-right me-1"></i>Abrir Painel Funcionário</a>
+    </div>
+
+    <div class="row g-4 mb-4 tab-animate">
+      <div class="col-lg-6">
+        <div class="admin-surface p-4 h-100">
+          <h6 class="mb-3"><i class="bi bi-person-plus text-primary me-2"></i>Criar Novo Funcionário</h6>
+          <form id="formCreateStaff">
+            <div class="mb-2">
+              <input class="form-control" name="nome" placeholder="Nome completo" required>
+            </div>
+            <div class="row g-2 mb-2">
+              <div class="col-md-6">
+                <input type="email" class="form-control" name="email" placeholder="Email de acesso" required>
+              </div>
+              <div class="col-md-6">
+                <input class="form-control" name="numero" placeholder="Telefone" required>
+              </div>
+            </div>
+            <div class="row g-2 mb-3">
+              <div class="col-md-6">
+                <input class="form-control" name="cargo" placeholder="Cargo (ex: Operador, Suporte)" value="Operador">
+              </div>
+              <div class="col-md-6">
+                <input type="password" class="form-control" name="senha" placeholder="Senha inicial (mín. 6)" minlength="6" required>
+              </div>
+            </div>
+            <button type="submit" class="btn btn-primary w-100" id="btnCreateStaff">Criar Conta de Funcionário</button>
+          </form>
+        </div>
+      </div>
+
+      <div class="col-lg-6">
+        <div class="admin-surface p-4 h-100">
+          <h6 class="mb-3"><i class="bi bi-person-check text-info me-2"></i>Promover Utilizador Existente</h6>
+          <p class="small text-secondary">Transforme uma conta já registada em funcionário sem precisar de criar novo email.</p>
+          <form id="formPromoteStaff">
+            <div class="mb-2">
+              <select class="form-select" name="user_id" required>
+                <option value="">Selecionar utilizador...</option>
+                ${nonStaffUsers.map(u => `<option value="${u.id}">${escapeHtml(u.nome || u.email)} (${escapeHtml(u.email || '')} · ${escapeHtml(u.role)})</option>`).join('')}
+              </select>
+            </div>
+            <div class="mb-3">
+              <input class="form-control" name="cargo" placeholder="Cargo (ex: Monitor de Fretes)" value="Operador">
+            </div>
+            <button type="submit" class="btn btn-outline-info w-100">Promover a Funcionário</button>
+          </form>
+        </div>
+      </div>
+    </div>
+
+    <div class="admin-surface p-3">
+      <h6 class="mb-3">Equipa de Funcionários</h6>
+      <div class="table-responsive">
+        <table class="table table-admin table-striped align-middle mb-0">
+          <thead><tr><th>Funcionário</th><th>Telefone</th><th>Cargo</th><th>Estado</th><th class="text-end">Ações</th></tr></thead>
+          <tbody>
+            ${staffList.length ? staffList.map(s => {
+              const marker = staffMap.get(String(s.id));
+              const cargo = s.cargo || marker?.cargo || 'Operador';
+              const ativo = s.ativo !== false && marker?.ativo !== false;
+              return `
+                <tr>
+                  <td><strong>${escapeHtml(s.nome || '—')}</strong><br><small class="text-secondary">${escapeHtml(s.email || '—')}</small></td>
+                  <td class="tabular-nums">${escapeHtml(s.numero || '—')}</td>
+                  <td>${escapeHtml(cargo)}</td>
+                  <td><span class="status-label ${ativo ? 'success' : 'neutral'}">${ativo ? 'Ativo' : 'Inativo'}</span></td>
+                  <td class="text-end">
+                    <button class="btn btn-sm btn-outline-warning btnRevokeStaff" data-id="${s.id}" data-nome="${escapeHtml(s.nome || s.email || '')}">Remover Cargo</button>
+                  </td>
+                </tr>`;
+            }).join('') : '<tr><td colspan="5" class="text-secondary text-center py-3">Nenhum funcionário criado ainda.</td></tr>'}
+          </tbody>
+        </table>
+      </div>
+    </div>`;
+
+  document.getElementById('formCreateStaff').onsubmit = async e => {
+    e.preventDefault();
+    const btn = document.getElementById('btnCreateStaff');
+    btn.disabled = true;
+    btn.innerHTML = '<span class="loading-spinner me-2"></span>Criando...';
+    const fd = new FormData(e.target);
+    const nome = String(fd.get('nome') || '').trim();
+    const email = String(fd.get('email') || '').trim();
+    const numero = String(fd.get('numero') || '').trim();
+    const cargo = String(fd.get('cargo') || 'Operador').trim();
+    const senha = String(fd.get('senha') || '');
+
+    const isolated = createIsolatedSupabaseClient();
+    const { data: signUpData, error: signUpErr } = await isolated.auth.signUp({
+      email,
+      password: senha,
+      options: {
+        data: { nome, numero, genero: 'outro', role: 'funcionario', cargo }
+      }
+    });
+
+    if (signUpErr || !signUpData?.user) {
+      showToast('Erro ao criar funcionário: ' + (signUpErr?.message || 'erro desconhecido'), 'danger');
+      btn.disabled = false;
+      btn.textContent = 'Criar Conta de Funcionário';
+      return;
+    }
+
+    const newUid = signUpData.user.id;
+    // Try setting role='funcionario' in profiles (fall back gracefully if check constraint exists)
+    const { error: profErr } = await supabase.from('profiles').upsert({
+      id: newUid,
+      nome,
+      email,
+      numero,
+      role: 'funcionario'
+    });
+    if (profErr) {
+      await safeQuery(supabase.from('profiles').upsert({ id: newUid, nome, email, numero, role: 'cliente' }));
+    }
+
+    await registerStaffMarker({ userId: newUid, nome, email, numero, cargo, ativo: true, adminId: user.id });
+    await logAdminAction('Funcionário Criado', `${nome} (${email}) · Cargo: ${cargo}`);
+    showToast(`Funcionário ${nome} criado com sucesso!`, 'success');
+    renderFuncionarios();
+  };
+
+  document.getElementById('formPromoteStaff').onsubmit = async e => {
+    e.preventDefault();
+    const fd = new FormData(e.target);
+    const uid = fd.get('user_id');
+    const cargo = String(fd.get('cargo') || 'Operador').trim();
+    const target = (allProfiles || []).find(u => String(u.id) === String(uid));
+    if (!target) return;
+
+    await safeQuery(supabase.from('profiles').update({ role: 'funcionario' }).eq('id', uid));
+    await registerStaffMarker({
+      userId: uid,
+      nome: target.nome,
+      email: target.email,
+      numero: target.numero || '',
+      cargo,
+      ativo: true,
+      adminId: user.id
+    });
+    await createNotification({
+      user_id: uid,
+      titulo: 'Promovido a Funcionário',
+      mensagem: `O Admin atribuiu-lhe o cargo "${cargo}". Já pode aceder ao Painel de Funcionário.`,
+      tipo: 'success',
+      link: 'funcionario.html'
+    });
+    await logAdminAction('Utilizador Promovido a Funcionário', `${target.email} (${cargo})`);
+    showToast(`${target.nome || target.email} promovido a Funcionário!`);
+    renderFuncionarios();
+  };
+
+  document.querySelectorAll('.btnRevokeStaff').forEach(b => b.onclick = async () => {
+    const uid = b.dataset.id;
+    await safeQuery(supabase.from('profiles').update({ role: 'cliente' }).eq('id', uid));
+    await registerStaffMarker({ userId: uid, nome: b.dataset.nome, email: '', ativo: false, adminId: user.id });
+    await logAdminAction('Cargo de Funcionário Removido', b.dataset.nome);
+    showToast('Cargo de funcionário removido.', 'warning');
+    renderFuncionarios();
+  });
+}
+
 async function initAdmin() {
   const { data: { session } } = await supabase.auth.getSession();
   if (!session) {
@@ -1570,7 +2042,12 @@ async function initAdmin() {
     };
   });
 
-  rota('overview');
+  const urlTab = new URLSearchParams(location.search).get('tab');
+  const hasTab = urlTab && Array.from(document.querySelectorAll('#tabs .admin-nav-btn')).some(x => x.dataset.t === urlTab);
+  const initialTab = hasTab ? urlTab : 'overview';
+  document.querySelectorAll('#tabs .admin-nav-btn').forEach(x => x.classList.toggle('active', x.dataset.t === initialTab));
+  activeTab = initialTab;
+  rota(initialTab);
 }
 
 initAdmin();

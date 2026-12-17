@@ -108,7 +108,7 @@ if (error || !produto) {
 
           <div class="p-3 rounded-3 mb-4 small" style="background: var(--surface-alt); border: 1px solid var(--border-hairline);">
             <div class="fw-semibold mb-1"><i class="bi bi-shield-check text-primary me-1"></i>Compra Verificada &amp; Rastreio GPS</div>
-            <div class="text-muted">Após o pedido, o Admin aprova antes do envio ao vendedor. Pode adicionar frete Yango ao vivo no carrinho.</div>
+            <div class="text-muted">Após o pedido, o Admin aprova antes do envio ao vendedor. Pode adicionar frete ao vivo no carrinho.</div>
           </div>
 
           <div class="d-grid gap-2">

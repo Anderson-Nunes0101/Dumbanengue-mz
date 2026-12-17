@@ -1018,7 +1018,6 @@ async function tabCompras(c) {
                 <span class="tabular-nums">${formatDate(compra.criado_em)}</span>
               </div>
               <strong>${escapeHtml(partner)}</strong>
-              ${isSellerOrder && compra.cliente?.numero ? `<span class="small text-muted ms-2 tabular-nums"><i class="bi bi-telephone me-1"></i>${escapeHtml(compra.cliente.numero)}</span>` : ''}
               ${compra.endereco_entrega ? `<div class="small text-muted"><i class="bi bi-geo-alt me-1"></i>${escapeHtml(compra.endereco_entrega)}</div>` : ''}
             </div>
             <div class="d-flex align-items-center gap-2 flex-wrap">

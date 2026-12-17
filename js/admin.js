@@ -268,7 +268,7 @@ async function renderOverview() {
       </div>
       <div class="col-md-6 col-xl-3">
         <div class="admin-surface p-3 h-100">
-          <div class="small text-secondary mb-1">Fretes Ativos (Yango)</div>
+          <div class="small text-secondary mb-1">Fretes Ativos</div>
           <div class="fs-4 fw-bold tabular-nums text-info">${fretesAtivos}</div>
           <div class="small text-secondary tabular-nums">${fretes?.length || 0} total de fretes</div>
         </div>
@@ -870,7 +870,7 @@ async function renderFretes() {
                 <div class="d-flex gap-1 flex-wrap mt-2">
                   <button class="btn btn-sm btn-outline-light btnViewMap" data-id="${f.id}">Ver Mapa</button>
                   <button class="btn btn-sm btn-outline-info btnAssignDriver" data-id="${f.id}">Motorista</button>
-                  <button class="btn btn-sm btn-primary btnSimRoute" data-id="${f.id}">Simular Rota Yango</button>
+                  <button class="btn btn-sm btn-primary btnSimRoute" data-id="${f.id}">Simular Rota </button>
                   <button class="btn btn-sm btn-outline-success btnBroadcastGps" data-id="${f.id}">Meu GPS</button>
                   <a href="rastreio.html?codigo=${encodeURIComponent(f.codigo_rastreio)}" target="_blank" class="btn btn-sm btn-outline-secondary">Link Cliente</a>
                 </div>

@@ -1,8 +1,10 @@
-import { supabase, ASSETS, formatMoney, escapeHtml, showToast } from './supabase.js';
+import { supabase, ASSETS, formatMoney, escapeHtml, showToast, getStoreStarsMap, toggleStoreStar, subscribeStoreStars } from './supabase.js';
 
 const params = new URLSearchParams(location.search);
 const lojaId = params.get('loja');
 const root = document.getElementById('lojaConteudo');
+const { data: { session } } = await supabase.auth.getSession();
+const currentUser = session?.user || null;
 const CART_KEY = 'dumbanengue_cart_v1';
 
 function getCart() {
@@ -56,8 +58,145 @@ function addToCart(item, loja) {
   showToast(`${item.nome} adicionado ao carrinho!`, 'success', true);
 }
 
+async function renderAllStoresDirectory() {
+  const { data: lojas, error: dirErr } = await supabase
+    .from('lojas')
+    .select('id, nome, tipo, descricao, cor_tema, endereco, status, vendedor_id, profiles:vendedor_id(nome)')
+    .eq('status', 'aprovada')
+    .order('criado_em', { ascending: false });
+
+  if (dirErr) {
+    root.innerHTML = '<div class="alert alert-warning">Não foi possível carregar as lojas.</div>';
+    return;
+  }
+
+  const allLojas = lojas || [];
+  let starsMap = await getStoreStarsMap(allLojas.map(l => l.id), currentUser?.id || null);
+  let searchQ = '';
+
+  const renderGrid = () => {
+    const q = searchQ.trim().toLowerCase();
+    const filtered = allLojas.filter(l => {
+      if (!q) return true;
+      return `${l.nome || ''} ${l.tipo || ''} ${l.descricao || ''} ${l.endereco || ''} ${l.profiles?.nome || ''}`.toLowerCase().includes(q);
+    });
+
+    const grid = document.getElementById('dirLojasGrid');
+    if (!grid) return;
+    if (!filtered.length) {
+      grid.innerHTML = '<div class="col-12"><div class="alert alert-info mb-0">Nenhuma loja encontrada.</div></div>';
+      return;
+    }
+
+    grid.innerHTML = filtered.map((loja, i) => {
+      const initial = (loja.nome || 'L').trim().charAt(0).toUpperCase();
+      const color = loja.cor_tema || '#0f766e';
+      const starInfo = starsMap.get(String(loja.id)) || { count: 0, starredByMe: false };
+      return `
+        <div class="col-md-6 col-lg-4 reveal-card" style="animation-delay:${(i % 9) * 45}ms">
+          <div class="store-showcase-card h-100 flex-column align-items-stretch justify-content-between gap-3">
+            <div class="d-flex align-items-start justify-content-between gap-2">
+              <a href="loja.html?loja=${loja.id}" class="d-flex align-items-center gap-3 text-decoration-none text-reset flex-grow-1 min-w-0">
+                <div class="store-monogram flex-shrink-0" style="background:${escapeHtml(color)};width:52px;height:52px;font-size:1.25rem;border-radius:12px;">
+                  ${escapeHtml(initial)}
+                </div>
+                <div class="flex-grow-1 min-w-0">
+                  <div class="fw-bold text-truncate">${escapeHtml(loja.nome)}</div>
+                  <div class="meta-line">
+                    <span>${escapeHtml(loja.tipo || 'Loja')}</span>
+                    <span class="meta-sep">·</span>
+                    <span class="text-truncate">${escapeHtml(loja.endereco || loja.profiles?.nome || 'Moçambique')}</span>
+                  </div>
+                </div>
+              </a>
+              <button type="button"
+                class="btn btn-sm ${starInfo.starredByMe ? 'btn-warning text-dark' : 'btn-outline-warning text-dark'} btnStoreStar flex-shrink-0"
+                data-loja="${loja.id}"
+                data-nome="${escapeHtml(loja.nome)}"
+                data-vendedor="${loja.vendedor_id || ''}"
+                aria-pressed="${starInfo.starredByMe ? 'true' : 'false'}"
+                title="${starInfo.starredByMe ? 'Clique para tirar estrela' : 'Clique para dar estrela'}">
+                <i class="bi ${starInfo.starredByMe ? 'bi-star-fill text-dark' : 'bi-star text-warning'}"></i>
+                <span class="tabular-nums fw-semibold ms-1">${starInfo.count}</span>
+              </button>
+            </div>
+            ${loja.descricao ? `<p class="small text-muted mb-0">${escapeHtml(loja.descricao.slice(0, 100))}${loja.descricao.length > 100 ? '...' : ''}</p>` : ''}
+            <div class="d-flex justify-content-between align-items-center pt-2 border-top">
+              <span class="small text-muted"><i class="bi bi-person me-1"></i>${escapeHtml(loja.profiles?.nome || 'Vendedor')}</span>
+              <a href="loja.html?loja=${loja.id}" class="btn btn-primary btn-sm">Visitar Loja <i class="bi bi-arrow-right ms-1"></i></a>
+            </div>
+          </div>
+        </div>`;
+    }).join('');
+
+    grid.querySelectorAll('.btnStoreStar').forEach(btn => {
+      btn.onclick = async e => {
+        e.preventDefault();
+        e.stopPropagation();
+        if (btn.dataset.busy === '1') return;
+        btn.dataset.busy = '1';
+        const prevPressed = btn.getAttribute('aria-pressed') === 'true';
+        const prevCount = Number(btn.textContent.trim()) || 0;
+        const optActive = !prevPressed;
+        const optCount = Math.max(0, prevCount + (optActive ? 1 : -1));
+        btn.className = `btn btn-sm ${optActive ? 'btn-warning text-dark' : 'btn-outline-warning text-dark'} btnStoreStar flex-shrink-0`;
+        btn.setAttribute('aria-pressed', optActive ? 'true' : 'false');
+        btn.innerHTML = `<i class="bi ${optActive ? 'bi-star-fill text-dark' : 'bi-star text-warning'}"></i> <span class="tabular-nums fw-semibold ms-1">${optCount}</span>`;
+        try {
+          const res = await toggleStoreStar({
+            lojaId: Number(btn.dataset.loja),
+            lojaNome: btn.dataset.nome,
+            vendedorId: btn.dataset.vendedor || null,
+            userId: currentUser?.id || null
+          });
+          starsMap.set(String(btn.dataset.loja), res);
+          btn.className = `btn btn-sm ${res.starredByMe ? 'btn-warning text-dark' : 'btn-outline-warning text-dark'} btnStoreStar flex-shrink-0`;
+          btn.setAttribute('aria-pressed', res.starredByMe ? 'true' : 'false');
+          btn.title = res.starredByMe ? 'Clique para tirar estrela' : 'Clique para dar estrela';
+          btn.innerHTML = `<i class="bi ${res.starredByMe ? 'bi-star-fill text-dark' : 'bi-star text-warning'}"></i> <span class="tabular-nums fw-semibold ms-1">${res.count}</span>`;
+        } finally {
+          btn.dataset.busy = '0';
+        }
+      };
+    });
+  };
+
+  root.innerHTML = `
+    <div class="d-flex flex-wrap justify-content-between align-items-center gap-3 mb-4">
+      <div>
+        <h3 class="mb-1 fw-bold"><i class="bi bi-shop-window text-primary me-2"></i>Lojas no Dumbanengue</h3>
+        <p class="text-muted small mb-0">Explore as lojas verificadas e clique na ★ para dar ou tirar estrela em tempo real.</p>
+      </div>
+      <div style="min-width: 260px; flex: 0 1 340px;">
+        <input type="search" id="dirLojaSearch" class="form-control" placeholder="Pesquisar loja por nome, tipo ou localização...">
+      </div>
+    </div>
+    <div class="row g-3" id="dirLojasGrid"></div>`;
+
+  const searchEl = document.getElementById('dirLojaSearch');
+  if (searchEl) {
+    searchEl.addEventListener('input', () => {
+      searchQ = searchEl.value || '';
+      renderGrid();
+    });
+  }
+
+  renderGrid();
+
+  subscribeStoreStars(async () => {
+    starsMap = await getStoreStarsMap(allLojas.map(l => l.id), currentUser?.id || null);
+    document.querySelectorAll('#dirLojasGrid .btnStoreStar').forEach(btn => {
+      const info = starsMap.get(String(btn.dataset.loja)) || { count: 0, starredByMe: false };
+      btn.className = `btn btn-sm ${info.starredByMe ? 'btn-warning text-dark' : 'btn-outline-warning text-dark'} btnStoreStar flex-shrink-0`;
+      btn.setAttribute('aria-pressed', info.starredByMe ? 'true' : 'false');
+      btn.title = info.starredByMe ? 'Clique para tirar estrela' : 'Clique para dar estrela';
+      btn.innerHTML = `<i class="bi ${info.starredByMe ? 'bi-star-fill text-dark' : 'bi-star text-warning'}"></i> <span class="tabular-nums fw-semibold ms-1">${info.count}</span>`;
+    });
+  });
+}
+
 if (!lojaId) {
-  root.innerHTML = '<div class="alert alert-warning">Loja não encontrada.</div>';
+  await renderAllStoresDirectory();
 } else {
 const { data: loja, error } = await supabase
   .from('lojas')
@@ -68,11 +207,14 @@ const { data: loja, error } = await supabase
 if (error || !loja) {
   root.innerHTML = '<div class="alert alert-warning">Loja não encontrada.</div>';
 } else {
-  const [{ data: produtos }, { data: servicos }, { data: avaliacoes }] = await Promise.all([
+  const [{ data: produtos }, { data: servicos }, { data: avaliacoes }, starsMap] = await Promise.all([
     supabase.from('produtos').select('*').eq('loja_id', loja.id).order('criado_em', { ascending: false }),
     supabase.from('servicos').select('*').eq('vendedor_id', loja.vendedor_id).order('criado_em', { ascending: false }),
-    supabase.from('avaliacoes').select('estrelas, comentario, criado_em, profiles:cliente_id(nome)').eq('vendedor_id', loja.vendedor_id).order('criado_em', { ascending: false })
+    supabase.from('avaliacoes').select('estrelas, comentario, criado_em, profiles:cliente_id(nome)').eq('vendedor_id', loja.vendedor_id).order('criado_em', { ascending: false }),
+    getStoreStarsMap([loja.id], currentUser?.id || null)
   ]);
+
+  let starState = starsMap.get(String(loja.id)) || { count: 0, starredByMe: false };
 
   const produtosAtivos = (produtos || []).filter(item => item.ativo !== false);
   const servicosAtivos = (servicos || []).filter(item => item.ativo !== false);
@@ -184,11 +326,18 @@ if (error || !loja) {
                 <span><i class="bi bi-clock me-1"></i>${escapeHtml(loja.horario || '08:00 - 18:00')}</span>
                 <span class="meta-sep">·</span>
                 <span class="tabular-nums fw-semibold text-dark"><i class="bi bi-star-fill text-warning me-1"></i>${avgRating} (${avaliacoes?.length || 0})</span>
+                <span class="meta-sep">·</span>
+                <span class="tabular-nums fw-semibold text-dark" id="lojaStarMeta"><i class="bi bi-stars text-warning me-1"></i><span id="lojaStarMetaCount">${starState.count}</span> estrela(s)</span>
               </div>
             </div>
           </div>
 
           <div class="d-flex flex-wrap gap-2">
+            <button type="button" class="btn btn-sm ${starState.starredByMe ? 'btn-warning text-dark' : 'btn-outline-warning text-dark'}" id="btnToggleLojaStar" aria-pressed="${starState.starredByMe ? 'true' : 'false'}">
+              <i class="bi ${starState.starredByMe ? 'bi-star-fill text-dark' : 'bi-star text-warning'} me-1"></i>
+              <span>${starState.starredByMe ? 'Com Estrela' : 'Dar Estrela'}</span>
+              <span class="badge bg-white text-dark border ms-1 tabular-nums" id="lojaStarBtnCount">${starState.count}</span>
+            </button>
             <button class="btn btn-outline-primary btn-sm" id="btnCopyLoja"><i class="bi bi-share me-1"></i>Partilhar Loja</button>
             <a href="rastreio.html?modo=frete" class="btn btn-primary btn-sm"><i class="bi bi-truck me-1"></i>Pedir Frete desta Loja</a>
           </div>
@@ -237,6 +386,53 @@ if (error || !loja) {
       </div>
     </section>` : ''}
   `;
+
+  function applyLojaStarUi(state) {
+    starState = state;
+    const btn = document.getElementById('btnToggleLojaStar');
+    const metaCount = document.getElementById('lojaStarMetaCount');
+    if (metaCount) metaCount.textContent = String(state.count);
+    if (btn) {
+      btn.className = `btn btn-sm ${state.starredByMe ? 'btn-warning text-dark' : 'btn-outline-warning text-dark'}`;
+      btn.setAttribute('aria-pressed', state.starredByMe ? 'true' : 'false');
+      btn.innerHTML = `
+        <i class="bi ${state.starredByMe ? 'bi-star-fill text-dark' : 'bi-star text-warning'} me-1"></i>
+        <span>${state.starredByMe ? 'Com Estrela' : 'Dar Estrela'}</span>
+        <span class="badge bg-white text-dark border ms-1 tabular-nums" id="lojaStarBtnCount">${state.count}</span>
+      `;
+    }
+  }
+
+  const starBtn = document.getElementById('btnToggleLojaStar');
+  if (starBtn) {
+    starBtn.onclick = async () => {
+      if (starBtn.dataset.busy === '1') return;
+      starBtn.dataset.busy = '1';
+      const optimistic = {
+        starredByMe: !starState.starredByMe,
+        count: Math.max(0, starState.count + (!starState.starredByMe ? 1 : -1))
+      };
+      applyLojaStarUi(optimistic);
+      try {
+        const synced = await toggleStoreStar({
+          lojaId: loja.id,
+          lojaNome: loja.nome,
+          vendedorId: loja.vendedor_id,
+          userId: currentUser?.id || null
+        });
+        applyLojaStarUi(synced);
+        showToast(synced.starredByMe ? `Estrela adicionada à ${loja.nome}!` : `Estrela removida da ${loja.nome}.`, synced.starredByMe ? 'success' : 'info');
+      } finally {
+        starBtn.dataset.busy = '0';
+      }
+    };
+  }
+
+  subscribeStoreStars(async () => {
+    const fresh = await getStoreStarsMap([loja.id], currentUser?.id || null);
+    const info = fresh.get(String(loja.id));
+    if (info) applyLojaStarUi(info);
+  });
 
   document.getElementById('btnCopyLoja').onclick = async () => {
     try {

@@ -10,6 +10,10 @@ import {
   isCanceledStatus,
   getUserNotifications,
   safeQuery,
+  safeUpdate,
+  recordTrackingEvent,
+  createNotification,
+  notifyAllAdmins,
   fetchProductsMapForItems,
   extractProductThumb,
   getOrderStateMaps,
@@ -18,14 +22,18 @@ import {
   recalculateOrderTotals,
   isStaffUser,
   getStaffDirectoryMap,
+  getFreightAssignmentsMap,
+  getDeliveryReceiptAndRatingsMap,
   submitStaffApprovalRequest,
   listStaffApprovalRequests,
+  orderHasFreight,
   MAPUTO_CENTER
 } from './supabase.js';
 import {
   ensureLeaflet,
   addBaseTileLayer,
   createLiveTrackerMap,
+  startCourierGpsBroadcast,
   stopCourierGpsBroadcast
 } from './frete.js';
 
@@ -34,6 +42,7 @@ let perfil = null;
 let staffMeta = null;
 let activeTab = 'overview';
 let staffChartInstance = null;
+let broadcastingFreightId = null;
 
 function openModal(title, bodyHtml, onMount) {
   document.getElementById('staffModalTitle').textContent = title;
@@ -320,11 +329,18 @@ async function renderPedidosCompras() {
 
   const allItems = (data || []).flatMap(c => c.itens_compra || []);
   const allCodes = (data || []).map(c => c.codigo_rastreio || `CMP-${c.id}`);
-  const [prodMap, stateMaps] = await Promise.all([
+  const [prodMap, stateMaps, freteListRes] = await Promise.all([
     fetchProductsMapForItems(allItems),
-    getOrderStateMaps(allCodes)
+    getOrderStateMaps(allCodes),
+    safeQuery(supabase.from('fretes').select('id, compra_id'), { data: [] })
   ]);
   const { availMap, decisionMap } = stateMaps;
+  const freteByCompra = new Map();
+  const freteById = new Map();
+  (freteListRes?.data || []).forEach(f => {
+    if (f.compra_id) freteByCompra.set(String(f.compra_id), f);
+    if (f.id) freteById.set(String(f.id), f);
+  });
   const taxaPercent = Number(cfg.taxa_plataforma_percent ?? 10);
 
   document.getElementById('conteudo').innerHTML = `
@@ -368,7 +384,13 @@ async function renderPedidosCompras() {
           </div>
           <div class="d-flex justify-content-between align-items-center flex-wrap gap-2 mt-3 pt-2 border-top border-secondary border-opacity-25">
             <strong class="tabular-nums text-success">Total: ${formatMoney(calc.hasUnavailable ? calc.newTotal : (decMeta?.decision === 'mantido_atualizado' && decMeta?.new_total !== undefined ? decMeta.new_total : c.valor_total))}</strong>
-            ${!isCanceledStatus(st) ? `<a href="rastreio.html?codigo=${encodeURIComponent(code)}" target="_blank" class="btn btn-sm btn-outline-light">Abrir Rastreio</a>` : '<span class="small text-secondary">Cancelado — sem rastreio</span>'}
+            ${(() => {
+              const linkedF = freteByCompra.get(String(c.id)) || (c.frete_id ? freteById.get(String(c.frete_id)) : null) || null;
+              if (isCanceledStatus(st)) return '<span class="small text-secondary">Cancelado — sem rastreio</span>';
+              return orderHasFreight(c, linkedF)
+                ? `<a href="rastreio.html?codigo=${encodeURIComponent(code)}" target="_blank" class="btn btn-sm btn-outline-light">Abrir Rastreio</a>`
+                : '<span class="small text-secondary">Sem frete — sem rastreio</span>';
+            })()}
           </div>
         </div>`;
     }).join('') || '<p class="text-secondary">Nenhum pedido encontrado.</p>';
@@ -427,19 +449,36 @@ async function renderSolicitacoesServicos() {
   draw();
 }
 
-// 5. FRETES AO VIVO
+// 5. FRETES AO VIVO (COM PARTILHA DE GPS E ATUALIZAÇÃO PARA FRETES ATRIBUÍDOS AO FUNCIONÁRIO)
 async function renderFretesAoVivo() {
   const { data: fretes = [] } = await safeQuery(
     supabase.from('fretes').select('*, cliente:cliente_id(nome,numero)').order('criado_em', { ascending: false }),
     { data: [] }
   );
 
+  const [assignMap, receiptRatings] = await Promise.all([
+    getFreightAssignmentsMap(fretes || []),
+    getDeliveryReceiptAndRatingsMap((fretes || []).map(f => f.codigo_rastreio).filter(Boolean))
+  ]);
+  const checkMine = f => {
+    const assign = assignMap.get(String(f.id));
+    if (String(f.entregador_id || '') === String(user.id)) return true;
+    if (String(assign?.staff_id || '') === String(user.id)) return true;
+    const assignedName = (f.entregador_nome || assign?.entregador_nome || '').trim().toLowerCase();
+    const myName = (perfil?.nome || '').trim().toLowerCase();
+    return Boolean(assignedName && myName && assignedName === myName);
+  };
+
+  const sortedFretes = [...(fretes || [])].sort((a, b) => Number(checkMine(b)) - Number(checkMine(a)));
+  const myAssignedCount = sortedFretes.filter(f => checkMine(f) && !isCanceledStatus(f.status) && !['entregue', 'recebido'].includes(String(f.status || '').toLowerCase())).length;
+
   document.getElementById('conteudo').innerHTML = `
     <div class="d-flex justify-content-between align-items-center flex-wrap gap-2 mb-4">
       <div>
         <h3 class="mb-1">Acompanhar Fretes ao Vivo</h3>
-        <p class="text-secondary small mb-0">Monitorização em tempo real de entregas e rotas GPS.</p>
+        <p class="text-secondary small mb-0">Monitorização em tempo real e transmissão GPS ao vivo para entregas atribuídas a si.</p>
       </div>
+      ${myAssignedCount > 0 ? `<span class="badge bg-info text-dark fs-6">${myAssignedCount} frete(s) atribuído(s) a si</span>` : ''}
     </div>
 
     <div class="row g-4 tab-animate">
@@ -455,24 +494,47 @@ async function renderFretesAoVivo() {
 
       <div class="col-lg-6">
         <div class="admin-surface p-3">
-          <h6 class="mb-3">Fretes Registados (${fretes?.length || 0})</h6>
-          <div style="max-height: 430px; overflow:auto;">
-            ${(fretes || []).length ? fretes.map(f => {
+          <h6 class="mb-3">Fretes Registados (${sortedFretes.length})</h6>
+          <div style="max-height: 460px; overflow:auto;">
+            ${sortedFretes.length ? sortedFretes.map(f => {
               const canceled = isCanceledStatus(f.status);
+              const assign = assignMap.get(String(f.id));
+              const courierName = f.entregador_nome || assign?.entregador_nome || 'Não atribuído';
+              const isMine = checkMine(f);
+              const isBroadcasting = broadcastingFreightId === f.id;
+              const rec = receiptRatings.receiptMap.get(f.codigo_rastreio);
+              const rat = receiptRatings.ratingMap.get(f.codigo_rastreio)
+                || (f.avaliacao_entrega_estrelas ? { estrelas: f.avaliacao_entrega_estrelas, comentario: f.avaliacao_entrega_comentario } : null);
+              const isReceived = Boolean(rec || f.cliente_confirmou_recebimento || String(f.status || '').toLowerCase() === 'recebido');
+              const displayStatus = isReceived ? 'recebido' : f.status;
               return `
-              <div class="border border-secondary border-opacity-25 rounded-3 p-3 mb-2">
+              <div class="border ${isMine ? 'border-info' : 'border-secondary border-opacity-25'} rounded-3 p-3 mb-2">
                 <div class="d-flex justify-content-between align-items-start gap-2 mb-1">
                   <div>
-                    <div class="small text-secondary tabular-nums">${escapeHtml(f.codigo_rastreio)} · ${f.distancia_km} km · ${formatMoney(f.valor_frete)}</div>
+                    <div class="small text-secondary tabular-nums">
+                      ${escapeHtml(f.codigo_rastreio)} · ${f.distancia_km} km · ${formatMoney(f.valor_frete)}
+                      ${isMine ? '<span class="badge bg-info text-dark ms-1">Atribuído a si</span>' : ''}
+                    </div>
                     <strong class="small">${escapeHtml(f.origem_endereco || 'Origem')} → ${escapeHtml(f.destino_endereco || 'Destino')}</strong>
-                    <div class="small text-secondary">Cliente: ${escapeHtml(f.cliente?.nome || '—')} · Motorista: ${escapeHtml(f.entregador_nome || 'Não atribuído')}</div>
+                    <div class="small text-secondary">Cliente: ${escapeHtml(f.cliente?.nome || '—')} · Entregador: <strong class="text-light">${escapeHtml(courierName)}</strong></div>
+                    ${rat ? `<div class="small mt-1 text-warning">Avaliação do cliente: ${'★'.repeat(rat.estrelas || 5)} (${rat.estrelas || 5}/5)${rat.comentario ? ` — <span class="text-secondary">"${escapeHtml(rat.comentario)}"</span>` : ''}</div>` : ''}
                   </div>
-                  ${statusPill(f.status)}
+                  ${statusPill(displayStatus)}
                 </div>
                 ${canceled
                   ? '<div class="small text-secondary mt-2">Cancelado — sem rastreio</div>'
-                  : `<div class="d-flex gap-2 flex-wrap mt-2">
+                  : `<div class="d-flex gap-2 flex-wrap mt-2 align-items-center">
                       <button class="btn btn-sm btn-outline-light btnStaffViewMap" data-id="${f.id}">Ver no Mapa</button>
+                      ${(isMine || perfil?.role === 'admin') && !isReceived ? `
+                        <button class="btn btn-sm ${isBroadcasting ? 'btn-danger' : 'btn-success'} btnStaffGps" data-id="${f.id}" data-code="${escapeHtml(f.codigo_rastreio)}">
+                          <i class="bi bi-broadcast me-1"></i>${isBroadcasting ? 'Parar GPS ao Vivo' : 'Partilhar Localização ao Vivo'}
+                        </button>
+                        <div class="input-group input-group-sm" style="width:auto;">
+                          <select class="form-select form-select-sm selStaffFreteStage" data-id="${f.id}">
+                            ${['a_caminho_recolha', 'recolhido', 'em_transito', 'chegou_destino', 'entregue'].map(st => `<option value="${st}" ${f.status === st ? 'selected' : ''}>${escapeHtml(getStatusMeta(st).label)}</option>`).join('')}
+                          </select>
+                          <button class="btn btn-outline-primary btnStaffFreteStage" data-id="${f.id}" data-code="${escapeHtml(f.codigo_rastreio)}" data-cli="${f.cliente_id || ''}">Atualizar</button>
+                        </div>` : ''}
                       <a href="rastreio.html?codigo=${encodeURIComponent(f.codigo_rastreio)}" target="_blank" class="btn btn-sm btn-outline-info">Rastreio ao Vivo</a>
                     </div>`}
               </div>`;
@@ -482,10 +544,11 @@ async function renderFretesAoVivo() {
       </div>
     </div>`;
 
-  const first = (fretes || []).find(f => !isCanceledStatus(f.status));
+  let currentStaffTracker = null;
+  const first = sortedFretes.find(f => !isCanceledStatus(f.status));
   if (first) {
     document.getElementById('staffMapTitle').textContent = first.codigo_rastreio;
-    await createLiveTrackerMap('staffFreteMap', first);
+    currentStaffTracker = await createLiveTrackerMap('staffFreteMap', first);
   } else {
     const L = await ensureLeaflet();
     const m = L.map('staffFreteMap').setView([MAPUTO_CENTER.lat, MAPUTO_CENTER.lng], 12);
@@ -493,12 +556,86 @@ async function renderFretesAoVivo() {
   }
 
   document.querySelectorAll('.btnStaffViewMap').forEach(b => b.onclick = async () => {
-    const f = fretes.find(x => String(x.id) === String(b.dataset.id));
+    const f = sortedFretes.find(x => String(x.id) === String(b.dataset.id));
     if (!f) return;
     document.getElementById('staffMapTitle').textContent = f.codigo_rastreio;
     const container = document.getElementById('staffFreteMap');
     container.replaceWith(container.cloneNode(false));
-    await createLiveTrackerMap('staffFreteMap', f);
+    currentStaffTracker = await createLiveTrackerMap('staffFreteMap', f);
+  });
+
+  document.querySelectorAll('.btnStaffGps').forEach(b => b.onclick = () => {
+    const fid = Number(b.dataset.id);
+    if (broadcastingFreightId === fid) {
+      stopCourierGpsBroadcast();
+      broadcastingFreightId = null;
+      showToast('Partilha de GPS ao vivo encerrada.', 'info');
+      renderFretesAoVivo();
+      return;
+    }
+    broadcastingFreightId = fid;
+    startCourierGpsBroadcast(
+      fid,
+      ({ lat, lng }) => {
+        if (currentStaffTracker) currentStaffTracker.updateCourierPosition(lat, lng);
+      },
+      err => {
+        const msg = /permissions? policy/i.test(err?.message || '')
+          ? 'GPS bloqueado na pré-visualização (iframe). Abra o site numa nova aba para transmitir.'
+          : (err?.code === 1 ? 'Permissão GPS bloqueada no navegador.' : 'Sinal GPS indisponível neste dispositivo.');
+        showToast(msg, 'warning', true);
+      }
+    );
+    showToast(`GPS ao vivo ativado para o frete ${b.dataset.code}!`, 'success', true);
+    renderFretesAoVivo();
+  });
+
+  document.querySelectorAll('.btnStaffFreteStage').forEach(b => b.onclick = async () => {
+    b.disabled = true;
+    const sel = document.querySelector(`.selStaffFreteStage[data-id="${b.dataset.id}"]`);
+    const nextStage = sel?.value || 'em_transito';
+    const targetFrete = sortedFretes.find(x => String(x.id) === String(b.dataset.id));
+    const res = await safeUpdate('fretes', b.dataset.id, { status: nextStage }, { status: nextStage });
+    if (res.error) {
+      showToast('Erro ao atualizar etapa: ' + res.error.message, 'danger');
+      b.disabled = false;
+      return;
+    }
+    if (nextStage === 'entregue' && targetFrete?.compra_id) {
+      await safeUpdate('compras', targetFrete.compra_id, { status: 'entregue', status_rastreio: 'entregue' }, { status: 'entregue' });
+    }
+    if (nextStage === 'entregue' && broadcastingFreightId === Number(b.dataset.id)) {
+      stopCourierGpsBroadcast();
+      broadcastingFreightId = null;
+    }
+    await recordTrackingEvent({
+      codigo_rastreio: b.dataset.code,
+      tipo_referencia: 'frete',
+      referencia_id: b.dataset.id,
+      status: nextStage,
+      titulo: `Entrega atualizada: ${getStatusMeta(nextStage).label}`,
+      descricao: `Por ${perfil?.nome || 'Funcionário'}`,
+      ator_id: user.id
+    });
+    if (b.dataset.cli) {
+      await createNotification({
+        user_id: b.dataset.cli,
+        titulo: nextStage === 'entregue' ? `Entrega ${b.dataset.code} concluída!` : `Entrega ${b.dataset.code} atualizada`,
+        mensagem: nextStage === 'entregue'
+          ? `${perfil?.nome || 'O entregador'} marcou como entregue. Marque como recebido e avalie a entrega.`
+          : `${perfil?.nome || 'O entregador'}: ${getStatusMeta(nextStage).label}`,
+        tipo: nextStage === 'entregue' ? 'success' : 'info',
+        link: `rastreio.html?codigo=${b.dataset.code}`
+      });
+    }
+    await notifyAllAdmins({
+      titulo: `Frete ${b.dataset.code}: ${getStatusMeta(nextStage).label}`,
+      mensagem: `Atualizado pelo funcionário ${perfil?.nome || perfil?.email || ''}.`,
+      tipo: 'info',
+      link: 'admin.html?tab=fretes'
+    });
+    showToast(`Etapa atualizada: ${getStatusMeta(nextStage).label}!`, 'success');
+    renderFretesAoVivo();
   });
 }
 
@@ -732,14 +869,35 @@ async function renderCatalogo() {
 
 // 7. AVALIAÇÕES
 async function renderAvaliacoes() {
-  const { data = [] } = await safeQuery(
-    supabase.from('avaliacoes').select('*, profiles:vendedor_id(nome), c:cliente_id(nome)').order('criado_em', { ascending: false }),
-    { data: [] }
+  const [{ data = [] }, receiptRatings] = await Promise.all([
+    safeQuery(
+      supabase.from('avaliacoes').select('*, profiles:vendedor_id(nome), c:cliente_id(nome)').order('criado_em', { ascending: false }),
+      { data: [] }
+    ),
+    getDeliveryReceiptAndRatingsMap([])
+  ]);
+  const deliveryRatings = Array.from(receiptRatings.ratingMap.values()).sort(
+    (a, b) => new Date(b.criado_em || 0) - new Date(a.criado_em || 0)
   );
 
   document.getElementById('conteudo').innerHTML = `
-    <h4 class="mb-3">Avaliações (${data?.length || 0})</h4>
+    <h4 class="mb-3">Avaliações (${(data?.length || 0) + deliveryRatings.length})</h4>
     <div class="tab-animate">
+      ${deliveryRatings.length ? `
+        <h6 class="text-secondary mb-2">Avaliações de Entregas (${deliveryRatings.length})</h6>
+        <div class="mb-4">
+          ${deliveryRatings.map(r => `
+            <div class="admin-surface p-3 mb-2 d-flex justify-content-between align-items-center gap-3 flex-wrap">
+              <div>
+                <span class="badge bg-info text-dark me-1">Entrega ${escapeHtml(r.codigo_rastreio)}</span>
+                <strong>${escapeHtml(r.cliente_nome || 'Cliente')}</strong> → ${escapeHtml(r.entregador_nome || 'Entregador')}
+                <span class="text-warning ms-2">${'★'.repeat(r.estrelas || 5)}</span>
+                <p class="mb-0 small text-secondary">${escapeHtml(r.comentario || 'Sem comentário.')}</p>
+              </div>
+              <span class="small text-secondary tabular-nums">${formatDate(r.criado_em)}</span>
+            </div>`).join('')}
+        </div>` : ''}
+      <h6 class="text-secondary mb-2">Avaliações de Serviços &amp; Vendedores (${data?.length || 0})</h6>
       ${(data || []).map(a => `
         <div class="admin-surface p-3 mb-2 d-flex justify-content-between align-items-center gap-3">
           <div>

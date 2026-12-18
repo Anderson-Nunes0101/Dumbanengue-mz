@@ -493,7 +493,11 @@ export function calculateFreightQuote(lat1, lng1, lat2, lng2) {
 }
 
 // Approval gates: Sellers ONLY see orders/requests after Admin approves!
-export const APPROVED_PURCHASE_STATUSES = ['aprovado', 'aprovada', 'aceita', 'aguardando_cliente', 'em_preparacao', 'em_transito', 'entregue', 'concluida'];
+export const APPROVED_PURCHASE_STATUSES = [
+  'aprovado', 'aprovada', 'aceita', 'confirmado_vendedor', 'aguardando_pagamento',
+  'pagamento_confirmado', 'aguardando_cliente', 'em_preparacao', 'em_entrega',
+  'em_transito', 'entregue', 'recebido', 'concluida', 'em_disputa', 'reembolsado'
+];
 export const APPROVED_SERVICE_STATUSES = ['aprovado_admin', 'aprovado', 'aprovada', 'aceita', 'em_andamento', 'concluida'];
 
 export function isPurchaseVisibleToSeller(compra) {
@@ -512,10 +516,15 @@ export function getStatusMeta(status) {
   const s = String(status || 'pendente').toLowerCase();
   const map = {
     pendente: { label: 'Aguardando aprovação do Admin', cls: 'warning', icon: 'bi-hourglass-split', step: 0 },
+    pedido_recebido: { label: 'Pedido recebido', cls: 'warning', icon: 'bi-receipt', step: 0 },
+    aguardando_confirmacao: { label: 'Aguardando confirmação', cls: 'warning', icon: 'bi-hourglass-split', step: 0 },
     aguardando_aprovacao: { label: 'Aguardando aprovação do Admin', cls: 'warning', icon: 'bi-hourglass-split', step: 0 },
     pendente_aprovacao_admin: { label: 'Aguardando aprovação do Admin', cls: 'warning', icon: 'bi-hourglass-split', step: 0 },
     aprovado: { label: 'Aprovado pelo Admin', cls: 'info', icon: 'bi-shield-check', step: 1 },
     aprovado_admin: { label: 'Aprovado pelo Admin', cls: 'info', icon: 'bi-shield-check', step: 1 },
+    confirmado_vendedor: { label: 'Confirmado pelo vendedor', cls: 'info', icon: 'bi-check2-circle', step: 1 },
+    aguardando_pagamento: { label: 'Aguardando pagamento', cls: 'warning', icon: 'bi-cash-stack', step: 1 },
+    pagamento_confirmado: { label: 'Pagamento confirmado', cls: 'success', icon: 'bi-credit-card-2-front', step: 2 },
     aguardando_cliente: { label: 'Aguardando confirmação do cliente', cls: 'warning', icon: 'bi-exclamation-triangle-fill', step: 1 },
     aceita: { label: 'Aceite pelo Vendedor', cls: 'info', icon: 'bi-check2-circle', step: 2 },
     aceite: { label: 'Aceite pelo Vendedor', cls: 'info', icon: 'bi-check2-circle', step: 2 },
@@ -523,12 +532,17 @@ export function getStatusMeta(status) {
     procurando_entregador: { label: 'Procurando entregador', cls: 'info', icon: 'bi-broadcast', step: 2 },
     a_caminho_recolha: { label: 'Entregador a caminho da loja', cls: 'info', icon: 'bi-bicycle', step: 2 },
     recolhido: { label: 'Recolhido na loja', cls: 'info', icon: 'bi-bag-check', step: 3 },
+    em_entrega: { label: 'Em entrega', cls: 'info', icon: 'bi-truck', step: 3 },
     em_transito: { label: 'Em trânsito (ao vivo)', cls: 'info', icon: 'bi-truck', step: 3 },
     em_andamento: { label: 'Em execução / A caminho', cls: 'info', icon: 'bi-tools', step: 3 },
     chegou_destino: { label: 'Chegou ao destino', cls: 'success', icon: 'bi-geo-alt-fill', step: 3 },
     entregue: { label: 'Entregue', cls: 'success', icon: 'bi-check-circle-fill', step: 4 },
+    recebido: { label: 'Recebido pelo cliente', cls: 'success', icon: 'bi-patch-check-fill', step: 4 },
     concluida: { label: 'Concluído', cls: 'success', icon: 'bi-check-circle-fill', step: 4 },
+    concluido: { label: 'Concluído', cls: 'success', icon: 'bi-check-circle-fill', step: 4 },
     aprovada: { label: 'Aprovada', cls: 'success', icon: 'bi-check-circle-fill', step: 4 },
+    em_disputa: { label: 'Em disputa', cls: 'danger', icon: 'bi-shield-exclamation', step: 2 },
+    reembolsado: { label: 'Reembolsado', cls: 'danger', icon: 'bi-arrow-counterclockwise', step: -1 },
     recusada: { label: 'Recusada', cls: 'danger', icon: 'bi-x-circle-fill', step: -1 },
     recusado: { label: 'Recusado', cls: 'danger', icon: 'bi-x-circle-fill', step: -1 },
     cancelado: { label: 'Cancelado', cls: 'danger', icon: 'bi-x-circle-fill', step: -1 }
@@ -738,12 +752,23 @@ export async function getOrderAvailabilityMap(codigoRastreioList = []) {
 
 export function getEffectiveOrderStatus(compra, decisionMap = new Map()) {
   const raw = String(compra?.status_rastreio || compra?.status || 'pendente').toLowerCase();
-  if (['recusada', 'recusado', 'cancelado', 'entregue', 'concluida'].includes(raw)) return raw;
+  if (['recusada', 'recusado', 'cancelado', 'entregue', 'recebido', 'concluida'].includes(raw)) return raw;
   const code = compra?.codigo_rastreio || `CMP-${compra?.id}`;
   const dec = decisionMap?.get(code);
   if (dec?.decision === 'cancelado') return 'cancelado';
   if (raw === 'aguardando_cliente' && dec?.decision === 'mantido_atualizado') return 'aprovado';
   return raw;
+}
+
+export function orderHasFreight(compra, linkedFrete = null) {
+  if (linkedFrete) return true;
+  if (!compra) return false;
+  return Boolean(
+    compra.frete_id ||
+    Number(compra.frete_valor || 0) > 0 ||
+    compra.endereco_entrega ||
+    (compra.entrega_lat !== null && compra.entrega_lat !== undefined && compra.entrega_lng !== null && compra.entrega_lng !== undefined)
+  );
 }
 
 export function resolveOrderItemsWithAvailability(compra, availabilityMap = new Map(), decisionMap = new Map()) {
@@ -768,26 +793,62 @@ export function resolveOrderItemsWithAvailability(compra, availabilityMap = new 
     });
 }
 
+export function resolveCartTieredFees(subtotal, baseBuyerPercent = 10, baseFreight = 0) {
+  const sub = Math.max(0, Number(subtotal || 0));
+  const basePct = Math.max(0, Number(baseBuyerPercent ?? 10));
+  const rawFreight = Math.max(0, Number(baseFreight || 0));
+  if (sub <= 0) {
+    return { buyerFeePercent: basePct, freeFreight: false, buyerFee: 0, effectiveFreight: 0 };
+  }
+  if (sub > 15000) {
+    return { buyerFeePercent: 0, freeFreight: true, buyerFee: 0, effectiveFreight: 0 };
+  }
+  if (sub > 4500) {
+    const pct = Math.min(basePct, 5);
+    return {
+      buyerFeePercent: pct,
+      freeFreight: false,
+      buyerFee: Number((sub * (pct / 100)).toFixed(2)),
+      effectiveFreight: rawFreight
+    };
+  }
+  return {
+    buyerFeePercent: basePct,
+    freeFreight: false,
+    buyerFee: Number((sub * (basePct / 100)).toFixed(2)),
+    effectiveFreight: rawFreight
+  };
+}
+
 export function recalculateOrderTotals(compra, itemsWithAvail = [], taxaPercent = 10) {
-  const taxaRate = Number(taxaPercent ?? 10) / 100;
   const availableItems = itemsWithAvail.filter(i => i.disponivel !== false);
   const unavailableItems = itemsWithAvail.filter(i => i.disponivel === false);
 
   const originalSubtotal = itemsWithAvail.reduce((s, i) => s + Number(i.preco || 0) * Number(i.quantidade || 1), 0);
   const availableSubtotal = availableItems.reduce((s, i) => s + Number(i.preco || 0) * Number(i.quantidade || 1), 0);
 
-  const newTaxa = Number((availableSubtotal * taxaRate).toFixed(2));
-  const freteVal = availableItems.length > 0 ? Number(compra?.frete_valor || 0) : 0;
+  const baseFreight = availableItems.length > 0 ? Number(compra?.frete_valor || 0) : 0;
+  const tiered = resolveCartTieredFees(availableSubtotal, taxaPercent, baseFreight);
+  const newTaxa = tiered.buyerFee;
+  const freteVal = tiered.effectiveFreight;
   const newTotal = availableItems.length > 0 ? Number((availableSubtotal + newTaxa + freteVal).toFixed(2)) : 0;
+  const sellerCommPercent = Number(compra?.comissao_vendedor_percent ?? 15);
+  const newSellerComm = availableItems.length > 0
+    ? Number((availableSubtotal * (sellerCommPercent / 100)).toFixed(2))
+    : 0;
 
   return {
     availableItems,
     unavailableItems,
     originalSubtotal,
     availableSubtotal,
+    effectiveBuyerFeePercent: tiered.buyerFeePercent,
+    freeFreight: tiered.freeFreight,
     newTaxa,
     freteVal,
     newTotal,
+    sellerCommPercent,
+    newSellerComm,
     hasUnavailable: unavailableItems.length > 0,
     allUnavailable: availableItems.length === 0 && itemsWithAvail.length > 0
   };
@@ -1068,3 +1129,791 @@ export async function resolveStaffApprovalRequest(reqItem, decision, adminId, mo
     });
   }
 }
+
+// ===== Freight Staff Assignment Helpers (resilient with or without SQL column entregador_id) =====
+const FREIGHT_ASSIGN_CODE = 'FREIGHT-STAFF-ASSIGN';
+
+export async function assignStaffToFreight({
+  frete,
+  staffId = null,
+  entregadorNome,
+  entregadorTelefone = '',
+  status,
+  adminId
+}) {
+  const cleanName = String(entregadorNome || '').trim();
+  const cleanPhone = String(entregadorTelefone || '').trim();
+
+  const updateRes = await safeUpdate(
+    'fretes',
+    frete.id,
+    {
+      entregador_id: staffId || null,
+      entregador_nome: cleanName,
+      entregador_telefone: cleanPhone,
+      status,
+      aprovado_admin: true
+    },
+    [
+      {
+        entregador_nome: cleanName,
+        entregador_telefone: cleanPhone,
+        status,
+        aprovado_admin: true
+      }
+    ]
+  );
+
+  const assignMeta = {
+    _kind: 'freight_staff_assign',
+    frete_id: String(frete.id),
+    codigo_rastreio: frete.codigo_rastreio,
+    staff_id: staffId ? String(staffId) : null,
+    entregador_nome: cleanName,
+    entregador_telefone: cleanPhone,
+    status,
+    atribuido_por: adminId
+  };
+
+  await recordTrackingEvent({
+    codigo_rastreio: frete.codigo_rastreio,
+    tipo_referencia: 'frete',
+    referencia_id: frete.id,
+    status,
+    titulo: `Entregador atribuído: ${cleanName || 'Equipa'}`,
+    descricao: JSON.stringify(assignMeta),
+    ator_id: adminId
+  });
+
+  await recordTrackingEvent({
+    codigo_rastreio: FREIGHT_ASSIGN_CODE,
+    tipo_referencia: 'compra',
+    referencia_id: String(frete.id),
+    status: 'aprovado',
+    titulo: `Frete ${frete.codigo_rastreio} -> ${cleanName}`,
+    descricao: JSON.stringify(assignMeta),
+    ator_id: adminId
+  });
+
+  if (staffId) {
+    await createNotification({
+      user_id: staffId,
+      titulo: `Novo Frete Atribuído (${frete.codigo_rastreio})`,
+      mensagem: `Entrega de ${frete.origem_endereco || 'Origem'} para ${frete.destino_endereco || 'Destino'}. Aceda a Fretes ao Vivo para partilhar GPS.`,
+      tipo: 'info',
+      link: 'funcionario.html?tab=fretes'
+    });
+  }
+
+  if (frete.cliente_id) {
+    await createNotification({
+      user_id: frete.cliente_id,
+      titulo: `Entregador atribuído ao frete ${frete.codigo_rastreio}`,
+      mensagem: `${cleanName || 'Um colaborador'} irá realizar a sua entrega (${getStatusMeta(status).label}).`,
+      tipo: 'success',
+      link: `rastreio.html?codigo=${frete.codigo_rastreio}`
+    });
+  }
+
+  return updateRes;
+}
+
+export async function getFreightAssignmentsMap(freteList = []) {
+  const map = new Map();
+  const codes = [...new Set((freteList || []).map(f => f.codigo_rastreio).filter(Boolean))];
+  let remoteEvents = [];
+  try {
+    const { data, error } = await supabase
+      .from('rastreio_eventos')
+      .select('*')
+      .in('codigo_rastreio', [FREIGHT_ASSIGN_CODE, ...codes])
+      .order('criado_em', { ascending: true });
+    if (!error && Array.isArray(data)) remoteEvents = data;
+  } catch { /* ignore */ }
+
+  const local = readLocalCache(LOCAL_TRACKING_KEY).filter(
+    e => e.codigo_rastreio === FREIGHT_ASSIGN_CODE || codes.includes(e.codigo_rastreio)
+  );
+  const combined = [...remoteEvents, ...local].sort(
+    (a, b) => new Date(a.criado_em || 0) - new Date(b.criado_em || 0)
+  );
+
+  combined.forEach(ev => {
+    const meta = parseJsonSafe(ev.descricao, null);
+    if (meta && meta._kind === 'freight_staff_assign' && meta.frete_id) {
+      map.set(String(meta.frete_id), { ...meta, criado_em: ev.criado_em });
+    }
+  });
+  return map;
+}
+
+// ===== Store Stars (Real-Time Toggle: Click adds, Click again removes) =====
+const STORE_STARS_CODE = 'STORE-STARS';
+const LOCAL_STORE_STARS_KEY = 'dumbanengue_store_stars_v1';
+const LOCAL_VISITOR_ID_KEY = 'dumbanengue_visitor_id_v1';
+
+export function getStoreStarActorId(userId = null) {
+  if (userId) return `user:${userId}`;
+  try {
+    let vid = localStorage.getItem(LOCAL_VISITOR_ID_KEY);
+    if (!vid) {
+      vid = `guest-${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 10)}`;
+      localStorage.setItem(LOCAL_VISITOR_ID_KEY, vid);
+    }
+    return vid;
+  } catch {
+    return 'guest-session';
+  }
+}
+
+export async function getStoreStarsMap(lojaIds = null, userId = null) {
+  const actorId = getStoreStarActorId(userId);
+  const targetIds = Array.isArray(lojaIds) && lojaIds.length ? new Set(lojaIds.map(String)) : null;
+  // Map<lojaIdStr, Map<actorIdStr, boolean>>
+  const actorStateByStore = new Map();
+
+  const applyEntry = (lid, aid, active) => {
+    const k = String(lid);
+    if (targetIds && !targetIds.has(k)) return;
+    if (!actorStateByStore.has(k)) actorStateByStore.set(k, new Map());
+    actorStateByStore.get(k).set(String(aid), active !== false);
+  };
+
+  // 1. Try native table loja_estrelas first
+  let nativeTableOk = false;
+  try {
+    let q = supabase.from('loja_estrelas').select('loja_id, actor_id, user_id');
+    if (targetIds) q = q.in('loja_id', [...targetIds].map(Number).filter(Number.isFinite));
+    const { data, error } = await q;
+    if (!error && Array.isArray(data)) {
+      nativeTableOk = true;
+      data.forEach(row => applyEntry(row.loja_id, row.actor_id || (row.user_id ? `user:${row.user_id}` : ''), true));
+    }
+  } catch { /* fallback to events */ }
+
+  // 2. Also read STORE-STARS events in rastreio_eventos (if native table not yet created)
+  if (!nativeTableOk) {
+    let remoteEvents = [];
+    try {
+      const { data, error } = await supabase
+        .from('rastreio_eventos')
+        .select('*')
+        .eq('codigo_rastreio', STORE_STARS_CODE)
+        .order('criado_em', { ascending: true });
+      if (!error && Array.isArray(data)) remoteEvents = data;
+    } catch { /* ignore */ }
+
+    const localEvents = readLocalCache(LOCAL_STORE_STARS_KEY);
+    const merged = [...remoteEvents, ...localEvents].sort(
+      (a, b) => new Date(a.criado_em || 0) - new Date(b.criado_em || 0)
+    );
+    merged.forEach(ev => {
+      const meta = parseJsonSafe(ev.descricao, null);
+      if (meta && meta._kind === 'store_star' && meta.loja_id && meta.actor_id) {
+        applyEntry(meta.loja_id, meta.actor_id, meta.active !== false);
+      }
+    });
+  } else {
+    // Include any offline/local optimistic toggles not yet synced
+    readLocalCache(LOCAL_STORE_STARS_KEY).forEach(ev => {
+      const meta = parseJsonSafe(ev.descricao, null);
+      if (meta && meta._kind === 'store_star' && meta.loja_id && meta.actor_id && meta._localOnly) {
+        applyEntry(meta.loja_id, meta.actor_id, meta.active !== false);
+      }
+    });
+  }
+
+  const result = new Map();
+  if (targetIds) {
+    targetIds.forEach(id => result.set(id, { count: 0, starredByMe: false }));
+  }
+  actorStateByStore.forEach((actorsMap, lid) => {
+    let count = 0;
+    let starredByMe = false;
+    actorsMap.forEach((isActive, aid) => {
+      if (isActive) {
+        count += 1;
+        if (aid === actorId) starredByMe = true;
+      }
+    });
+    result.set(lid, { count, starredByMe });
+  });
+
+  return result;
+}
+
+export async function toggleStoreStar({ lojaId, lojaNome = '', vendedorId = null, userId = null }) {
+  const actorId = getStoreStarActorId(userId);
+  const currentMap = await getStoreStarsMap([lojaId], userId);
+  const current = currentMap.get(String(lojaId)) || { count: 0, starredByMe: false };
+  const nextActive = !current.starredByMe;
+  const nextCount = Math.max(0, current.count + (nextActive ? 1 : -1));
+
+  let nativeSaved = false;
+  try {
+    if (nextActive) {
+      const { error } = await supabase
+        .from('loja_estrelas')
+        .upsert({ loja_id: Number(lojaId), actor_id: actorId, user_id: userId || null }, { onConflict: 'loja_id,actor_id' });
+      if (!error) nativeSaved = true;
+    } else {
+      const { error } = await supabase
+        .from('loja_estrelas')
+        .delete()
+        .eq('loja_id', Number(lojaId))
+        .eq('actor_id', actorId);
+      if (!error) nativeSaved = true;
+    }
+  } catch { /* fallback below */ }
+
+  const evMeta = {
+    _kind: 'store_star',
+    loja_id: Number(lojaId),
+    actor_id: actorId,
+    active: nextActive,
+    _localOnly: !nativeSaved
+  };
+  const localEv = {
+    codigo_rastreio: STORE_STARS_CODE,
+    tipo_referencia: 'compra',
+    referencia_id: String(lojaId),
+    status: nextActive ? 'aprovado' : 'recusada',
+    titulo: nextActive ? `Estrela adicionada à loja ${lojaNome || lojaId}` : `Estrela removida da loja ${lojaNome || lojaId}`,
+    descricao: JSON.stringify(evMeta),
+    ator_id: userId || null,
+    criado_em: new Date().toISOString()
+  };
+
+  const cached = readLocalCache(LOCAL_STORE_STARS_KEY);
+  cached.push(localEv);
+  writeLocalCache(LOCAL_STORE_STARS_KEY, cached.slice(-300));
+
+  if (!nativeSaved) {
+    await recordTrackingEvent({
+      codigo_rastreio: STORE_STARS_CODE,
+      tipo_referencia: 'compra',
+      referencia_id: String(lojaId),
+      status: nextActive ? 'aprovado' : 'recusada',
+      titulo: localEv.titulo,
+      descricao: JSON.stringify({ _kind: 'store_star', loja_id: Number(lojaId), actor_id: actorId, active: nextActive }),
+      ator_id: userId || null
+    });
+  }
+
+  if (nextActive && vendedorId && userId && vendedorId !== userId) {
+    await createNotification({
+      user_id: vendedorId,
+      titulo: `Nova estrela na sua loja (${lojaNome || 'Loja'})`,
+      mensagem: `A sua loja agora tem ${nextCount} estrela(s)!`,
+      tipo: 'success',
+      link: `loja.html?loja=${lojaId}`
+    });
+  }
+
+  return { count: nextCount, starredByMe: nextActive };
+}
+
+export function subscribeStoreStars(onChange) {
+  if (typeof onChange !== 'function') return () => {};
+  const ch = supabase
+    .channel(`store-stars-${Math.random().toString(36).slice(2, 8)}`)
+    .on('postgres_changes', { event: '*', schema: 'public', table: 'loja_estrelas' }, () => onChange())
+    .on('postgres_changes', { event: 'INSERT', schema: 'public', table: 'rastreio_eventos', filter: `codigo_rastreio=eq.${STORE_STARS_CODE}` }, () => onChange())
+    .subscribe();
+
+  const onStorage = e => {
+    if (e.key === LOCAL_STORE_STARS_KEY) onChange();
+  };
+  window.addEventListener('storage', onStorage);
+  const poll = setInterval(() => onChange(), 6000);
+
+  return () => {
+    supabase.removeChannel(ch);
+    window.removeEventListener('storage', onStorage);
+    clearInterval(poll);
+  };
+}
+
+// ===== Client Delivery Receipt ("Recebido") & Delivery Evaluation Helpers =====
+const DELIVERY_RATINGS_CODE = 'DELIVERY-RECEIPT-RATINGS';
+const LOCAL_DELIVERY_RATINGS_KEY = 'dumbanengue_delivery_ratings_v1';
+
+export async function getDeliveryReceiptAndRatingsMap(codes = []) {
+  const cleanCodes = [...new Set((codes || []).filter(Boolean))];
+  const receiptMap = new Map();
+  const ratingMap = new Map();
+
+  let remoteEvents = [];
+  try {
+    const queryCodes = [DELIVERY_RATINGS_CODE, ...cleanCodes];
+    const { data, error } = await supabase
+      .from('rastreio_eventos')
+      .select('*')
+      .in('codigo_rastreio', queryCodes)
+      .order('criado_em', { ascending: true });
+    if (!error && Array.isArray(data)) remoteEvents = data;
+  } catch { /* ignore */ }
+
+  const localEvents = readLocalCache(LOCAL_DELIVERY_RATINGS_KEY);
+  const combined = [...remoteEvents, ...localEvents].sort(
+    (a, b) => new Date(a.criado_em || 0) - new Date(b.criado_em || 0)
+  );
+
+  combined.forEach(ev => {
+    const meta = parseJsonSafe(ev.descricao, null);
+    if (!meta || typeof meta !== 'object') return;
+    const codeKey = meta.codigo_rastreio || ev.codigo_rastreio;
+    if (!codeKey || codeKey === DELIVERY_RATINGS_CODE) return;
+
+    if (meta._kind === 'delivery_received') {
+      receiptMap.set(codeKey, { ...meta, confirmado: true, criado_em: meta.recebido_em || ev.criado_em });
+    } else if (meta._kind === 'delivery_rating') {
+      ratingMap.set(codeKey, { ...meta, criado_em: meta.criado_em || ev.criado_em });
+    }
+  });
+
+  return { receiptMap, ratingMap };
+}
+
+export async function confirmClientDeliveryReceived({
+  frete = null,
+  compra = null,
+  codigo,
+  userId,
+  entregadorId = null,
+  vendedorId = null,
+  actorName = 'Cliente'
+}) {
+  const nowIso = new Date().toISOString();
+  const cleanCode = String(codigo || frete?.codigo_rastreio || compra?.codigo_rastreio || '').trim();
+
+  if (frete?.id) {
+    await safeUpdate(
+      'fretes',
+      frete.id,
+      { status: 'recebido', cliente_confirmou_recebimento: true, recebido_em: nowIso },
+      [
+        { cliente_confirmou_recebimento: true, recebido_em: nowIso },
+        { status: 'recebido' },
+        { status: 'entregue' }
+      ]
+    );
+  }
+
+  const targetCompraId = compra?.id || frete?.compra_id || null;
+  if (targetCompraId) {
+    await safeUpdate(
+      'compras',
+      targetCompraId,
+      { status: 'concluida', status_rastreio: 'concluida', recebido_em: nowIso },
+      [
+        { status: 'concluida', status_rastreio: 'concluida' },
+        { status: 'concluida' },
+        { status: 'entregue' }
+      ]
+    );
+  }
+
+  const meta = {
+    _kind: 'delivery_received',
+    codigo_rastreio: cleanCode,
+    frete_id: frete?.id || null,
+    compra_id: targetCompraId,
+    recebido_em: nowIso,
+    cliente_id: userId,
+    cliente_nome: actorName
+  };
+
+  const cached = readLocalCache(LOCAL_DELIVERY_RATINGS_KEY);
+  cached.push({
+    codigo_rastreio: cleanCode,
+    descricao: JSON.stringify(meta),
+    criado_em: nowIso
+  });
+  writeLocalCache(LOCAL_DELIVERY_RATINGS_KEY, cached.slice(-300));
+
+  await recordTrackingEvent({
+    codigo_rastreio: cleanCode,
+    tipo_referencia: frete?.id ? 'frete' : 'compra',
+    referencia_id: String(frete?.id || targetCompraId || cleanCode),
+    status: 'concluida',
+    titulo: 'Recebido pelo cliente',
+    descricao: JSON.stringify(meta),
+    ator_id: userId
+  });
+
+  await recordTrackingEvent({
+    codigo_rastreio: DELIVERY_RATINGS_CODE,
+    tipo_referencia: 'compra',
+    referencia_id: String(frete?.id || targetCompraId || cleanCode),
+    status: 'concluida',
+    titulo: `Recebido: ${cleanCode}`,
+    descricao: JSON.stringify(meta),
+    ator_id: userId
+  });
+
+  if (entregadorId && entregadorId !== userId) {
+    await createNotification({
+      user_id: entregadorId,
+      titulo: `Entrega ${cleanCode} marcada como recebida`,
+      mensagem: `${actorName} confirmou o recebimento da entrega.`,
+      tipo: 'success',
+      link: 'funcionario.html?tab=fretes'
+    });
+  }
+  if (vendedorId && vendedorId !== userId) {
+    await createNotification({
+      user_id: vendedorId,
+      titulo: `Encomenda ${cleanCode} recebida pelo cliente`,
+      mensagem: `${actorName} marcou o pedido como recebido.`,
+      tipo: 'success',
+      link: 'dashboard.html?tab=compras'
+    });
+  }
+  await notifyAllAdmins({
+    titulo: `Recebimento confirmado (${cleanCode})`,
+    mensagem: `${actorName} marcou a entrega ${cleanCode} como recebida.`,
+    tipo: 'success',
+    link: frete?.id ? 'admin.html?tab=fretes' : 'admin.html?tab=compras'
+  });
+
+  return meta;
+}
+
+export async function submitDeliveryRating({
+  frete = null,
+  compra = null,
+  codigo,
+  classificacao = 'bom',
+  estrelas,
+  comentario = '',
+  produtos = null,
+  userId,
+  userName = 'Cliente',
+  entregadorId = null,
+  entregadorNome = '',
+  vendedorId = null,
+  vendedorNome = ''
+}) {
+  const cls = String(classificacao || 'bom').toLowerCase() === 'mau' ? 'mau' : 'bom';
+  const defaultStars = cls === 'mau' ? 1 : 5;
+  const stars = Math.min(5, Math.max(1, Math.round(Number(estrelas || defaultStars))));
+  const cleanComment = String(comentario || '').trim().slice(0, 600);
+  const nowIso = new Date().toISOString();
+  const cleanCode = String(codigo || frete?.codigo_rastreio || compra?.codigo_rastreio || '').trim();
+  const targetCompraId = compra?.id || frete?.compra_id || null;
+
+  let resolvedProducts = Array.isArray(produtos) ? produtos : [];
+  let resolvedSellerId = vendedorId || compra?.vendedor_id || frete?.vendedor_id || null;
+  let resolvedSellerName = vendedorNome || compra?.vendedor?.nome || compra?.vendedor?.email || '';
+  let resolvedClientName = userName || compra?.cliente?.nome || 'Cliente';
+
+  if (targetCompraId && (!resolvedProducts.length || !resolvedSellerName || !resolvedSellerId)) {
+    const { data: compDetail } = await safeQuery(
+      supabase
+        .from('compras')
+        .select('id, vendedor_id, itens_compra(id, nome, quantidade, preco), cliente:cliente_id(nome,email), vendedor:vendedor_id(nome,email)')
+        .eq('id', targetCompraId)
+        .maybeSingle(),
+      { data: null }
+    );
+    if (compDetail) {
+      if (!resolvedProducts.length && Array.isArray(compDetail.itens_compra)) {
+        resolvedProducts = compDetail.itens_compra.map(it => ({
+          id: it.id || null,
+          nome: it.nome || 'Produto',
+          quantidade: Number(it.quantidade || 1),
+          preco: Number(it.preco || 0)
+        }));
+      }
+      if (!resolvedSellerId) resolvedSellerId = compDetail.vendedor_id || null;
+      if (!resolvedSellerName) resolvedSellerName = compDetail.vendedor?.nome || compDetail.vendedor?.email || '';
+      if (compDetail.cliente?.nome) resolvedClientName = compDetail.cliente.nome;
+    }
+  } else if (!resolvedProducts.length && Array.isArray(compra?.itens_compra)) {
+    resolvedProducts = compra.itens_compra.map(it => ({
+      id: it.id || null,
+      nome: it.nome || 'Produto',
+      quantidade: Number(it.quantidade || 1),
+      preco: Number(it.preco || 0)
+    }));
+  }
+
+  if (resolvedSellerId && !resolvedSellerName) {
+    const { data: vendProf } = await safeQuery(
+      supabase.from('profiles').select('nome, email').eq('id', resolvedSellerId).maybeSingle(),
+      { data: null }
+    );
+    if (vendProf) resolvedSellerName = vendProf.nome || vendProf.email || '';
+  }
+
+  if (userId && (!resolvedClientName || resolvedClientName.includes('@'))) {
+    const { data: cliProf } = await safeQuery(
+      supabase.from('profiles').select('nome').eq('id', userId).maybeSingle(),
+      { data: null }
+    );
+    if (cliProf?.nome) resolvedClientName = cliProf.nome;
+  }
+
+  if (frete?.id) {
+    await safeUpdate(
+      'fretes',
+      frete.id,
+      {
+        avaliacao_entrega_classificacao: cls,
+        avaliacao_entrega_estrelas: stars,
+        avaliacao_entrega_comentario: cleanComment,
+        avaliado_entrega_em: nowIso
+      },
+      [
+        {
+          avaliacao_entrega_estrelas: stars,
+          avaliacao_entrega_comentario: cleanComment,
+          avaliado_entrega_em: nowIso
+        }
+      ]
+    );
+  }
+
+  if (targetCompraId) {
+    await safeUpdate(
+      'compras',
+      targetCompraId,
+      {
+        avaliacao_entrega_classificacao: cls,
+        avaliacao_entrega_estrelas: stars,
+        avaliacao_entrega_comentario: cleanComment
+      },
+      [
+        {
+          avaliacao_entrega_estrelas: stars,
+          avaliacao_entrega_comentario: cleanComment
+        }
+      ]
+    );
+  }
+
+  const targetVendedor = resolvedSellerId || entregadorId || null;
+  const clsLabel = cls === 'mau' ? 'MAU' : 'BOM';
+  if (targetVendedor) {
+    await safeInsert(
+      'avaliacoes',
+      {
+        vendedor_id: targetVendedor,
+        cliente_id: userId,
+        frete_id: frete?.id || null,
+        compra_id: targetCompraId || null,
+        tipo: 'entrega',
+        classificacao: cls,
+        produtos_envolvidos: resolvedProducts,
+        estrelas: stars,
+        comentario: `[${clsLabel} · Entrega ${cleanCode}] ${cleanComment || (cls === 'mau' ? 'Problema reportado.' : 'Entrega avaliada como boa.')}`
+      },
+      {
+        vendedor_id: targetVendedor,
+        cliente_id: userId,
+        estrelas: stars,
+        comentario: `[${clsLabel} · Entrega ${cleanCode}] ${cleanComment || (cls === 'mau' ? 'Problema reportado.' : 'Entrega avaliada como boa.')}`
+      }
+    );
+  }
+
+  const meta = {
+    _kind: 'delivery_rating',
+    codigo_rastreio: cleanCode,
+    frete_id: frete?.id || null,
+    compra_id: targetCompraId,
+    classificacao: cls,
+    estrelas: stars,
+    comentario: cleanComment,
+    produtos: resolvedProducts,
+    vendedor_id: resolvedSellerId || null,
+    vendedor_nome: resolvedSellerName || '',
+    entregador_id: entregadorId || null,
+    entregador_nome: entregadorNome || '',
+    cliente_id: userId,
+    cliente_nome: resolvedClientName,
+    criado_em: nowIso
+  };
+
+  const cached = readLocalCache(LOCAL_DELIVERY_RATINGS_KEY);
+  cached.push({
+    codigo_rastreio: cleanCode,
+    descricao: JSON.stringify(meta),
+    criado_em: nowIso
+  });
+  writeLocalCache(LOCAL_DELIVERY_RATINGS_KEY, cached.slice(-300));
+
+  await recordTrackingEvent({
+    codigo_rastreio: cleanCode,
+    tipo_referencia: frete?.id ? 'frete' : 'compra',
+    referencia_id: String(frete?.id || targetCompraId || cleanCode),
+    status: 'concluida',
+    titulo: `Feedback da entrega (${clsLabel}): ${'★'.repeat(stars)} (${stars}/5)`,
+    descricao: JSON.stringify(meta),
+    ator_id: userId
+  });
+
+  await recordTrackingEvent({
+    codigo_rastreio: DELIVERY_RATINGS_CODE,
+    tipo_referencia: 'compra',
+    referencia_id: String(frete?.id || targetCompraId || cleanCode),
+    status: 'concluida',
+    titulo: `Feedback ${clsLabel} · ${cleanCode}`,
+    descricao: JSON.stringify(meta),
+    ator_id: userId
+  });
+
+  if (entregadorId && entregadorId !== userId) {
+    await createNotification({
+      user_id: entregadorId,
+      titulo: `Feedback na entrega ${cleanCode}: ${clsLabel} (${stars}★)`,
+      mensagem: cleanComment || `O cliente avaliou a entrega como ${clsLabel}.`,
+      tipo: cls === 'mau' ? 'warning' : 'success',
+      link: 'funcionario.html?tab=avaliacoes'
+    });
+  }
+  if (resolvedSellerId && resolvedSellerId !== userId) {
+    await createNotification({
+      user_id: resolvedSellerId,
+      titulo: `Feedback da entrega ${cleanCode}: ${clsLabel}`,
+      mensagem: cleanComment || `O cliente avaliou a entrega como ${clsLabel}.`,
+      tipo: cls === 'mau' ? 'warning' : 'success',
+      link: 'dashboard.html?tab=compras'
+    });
+  }
+  await notifyAllAdmins({
+    titulo: `Novo Feedback ${clsLabel} (${cleanCode})`,
+    mensagem: `${resolvedClientName}${resolvedSellerName ? ` · Vendedor: ${resolvedSellerName}` : ''}: ${cleanComment || (cls === 'mau' ? 'Problema reportado com o produto/entrega.' : 'Entrega positiva.')}`,
+    tipo: cls === 'mau' ? 'danger' : 'info',
+    link: 'admin.html?tab=feedbacks'
+  });
+
+  return meta;
+}
+
+export function renderStarPickerHtml(key, initialStars = 5) {
+  const safeKey = escapeHtml(key);
+  return `
+    <div class="d-inline-flex align-items-center gap-1 delivery-star-picker" data-picker="${safeKey}">
+      ${[1, 2, 3, 4, 5].map(n => `
+        <button type="button" class="btn btn-sm p-1 border-0 bg-transparent delivery-star-opt" data-picker="${safeKey}" data-val="${n}" title="${n} estrela${n > 1 ? 's' : ''}">
+          <i class="bi ${n <= initialStars ? 'bi-star-fill text-warning' : 'bi-star text-muted'} fs-5"></i>
+        </button>`).join('')}
+      <input type="hidden" class="delivery-star-value" data-picker="${safeKey}" value="${initialStars}">
+    </div>`;
+}
+
+export function bindStarPickers(rootEl = document) {
+  rootEl.querySelectorAll('.delivery-star-opt').forEach(btn => {
+    btn.onclick = () => {
+      const pickerKey = btn.dataset.picker;
+      const val = Number(btn.dataset.val || 5);
+      const hidden = rootEl.querySelector(`.delivery-star-value[data-picker="${pickerKey}"]`);
+      if (hidden) hidden.value = String(val);
+      rootEl.querySelectorAll(`.delivery-star-opt[data-picker="${pickerKey}"]`).forEach(opt => {
+        const icon = opt.querySelector('i');
+        const optVal = Number(opt.dataset.val || 0);
+        if (icon) {
+          icon.className = `bi ${optVal <= val ? 'bi-star-fill text-warning' : 'bi-star text-muted'} fs-5`;
+        }
+      });
+    };
+  });
+}
+
+export function renderDeliveryFeedbackFormHtml(key, { produtos = [], initialClass = 'bom' } = {}) {
+  const safeKey = escapeHtml(key);
+  const isMau = initialClass === 'mau';
+  const prodList = Array.isArray(produtos) ? produtos : [];
+  return `
+    <div class="delivery-feedback-box" data-picker="${safeKey}">
+      ${prodList.length ? `
+        <div class="small text-muted mb-2">
+          <i class="bi bi-box-seam me-1"></i>Produtos envolvidos:
+          <strong class="text-dark">${prodList.map(p => `${escapeHtml(p.nome)} (${Number(p.quantidade || 1)}×)`).join(', ')}</strong>
+        </div>` : ''}
+      <div class="d-flex flex-wrap align-items-center justify-content-between gap-2 mb-2">
+        <div class="btn-group btn-group-sm" role="group" aria-label="Avaliação Bom ou Mau">
+          <button type="button" class="btn ${!isMau ? 'btn-success' : 'btn-outline-success'} delivery-cls-btn" data-picker="${safeKey}" data-cls="bom">
+            <i class="bi bi-hand-thumbs-up-fill me-1"></i>Bom
+          </button>
+          <button type="button" class="btn ${isMau ? 'btn-danger' : 'btn-outline-danger'} delivery-cls-btn" data-picker="${safeKey}" data-cls="mau">
+            <i class="bi bi-hand-thumbs-down-fill me-1"></i>Mau (Reportar problema)
+          </button>
+        </div>
+        ${renderStarPickerHtml(key, isMau ? 1 : 5)}
+      </div>
+      <input type="hidden" class="delivery-cls-value" data-picker="${safeKey}" value="${isMau ? 'mau' : 'bom'}">
+      <div class="small fw-semibold mb-1 ${isMau ? 'text-danger' : 'text-muted'} delivery-feedback-label" data-picker="${safeKey}">
+        ${isMau
+          ? '<i class="bi bi-exclamation-triangle-fill me-1"></i>Descreva o problema com o produto ou entrega (obrigatório):'
+          : 'Comentário sobre a entrega (opcional):'}
+      </div>
+      <textarea
+        class="form-control form-control-sm mb-2 delivery-feedback-comment"
+        data-picker="${safeKey}"
+        rows="2"
+        placeholder="${isMau ? 'Ex: Produto chegou danificado, faltou 1 unidade, veio trocado...' : 'Conte como foi a entrega, pontualidade e cuidado...'}"></textarea>
+    </div>`;
+}
+
+export function bindDeliveryFeedbackForm(rootEl = document) {
+  bindStarPickers(rootEl);
+  rootEl.querySelectorAll('.delivery-cls-btn').forEach(btn => {
+    btn.onclick = () => {
+      const key = btn.dataset.picker;
+      const cls = btn.dataset.cls === 'mau' ? 'mau' : 'bom';
+      const hiddenCls = rootEl.querySelector(`.delivery-cls-value[data-picker="${key}"]`);
+      if (hiddenCls) hiddenCls.value = cls;
+
+      rootEl.querySelectorAll(`.delivery-cls-btn[data-picker="${key}"]`).forEach(b => {
+        const bCls = b.dataset.cls;
+        if (bCls === 'bom') {
+          b.className = `btn ${cls === 'bom' ? 'btn-success' : 'btn-outline-success'} delivery-cls-btn`;
+        } else {
+          b.className = `btn ${cls === 'mau' ? 'btn-danger' : 'btn-outline-danger'} delivery-cls-btn`;
+        }
+      });
+
+      const defaultStars = cls === 'mau' ? 1 : 5;
+      const starHidden = rootEl.querySelector(`.delivery-star-value[data-picker="${key}"]`);
+      if (starHidden) starHidden.value = String(defaultStars);
+      rootEl.querySelectorAll(`.delivery-star-opt[data-picker="${key}"]`).forEach(opt => {
+        const icon = opt.querySelector('i');
+        const optVal = Number(opt.dataset.val || 0);
+        if (icon) icon.className = `bi ${optVal <= defaultStars ? 'bi-star-fill text-warning' : 'bi-star text-muted'} fs-5`;
+      });
+
+      const labelEl = rootEl.querySelector(`.delivery-feedback-label[data-picker="${key}"]`);
+      const textEl = rootEl.querySelector(`.delivery-feedback-comment[data-picker="${key}"]`);
+      if (labelEl) {
+        labelEl.className = `small fw-semibold mb-1 ${cls === 'mau' ? 'text-danger' : 'text-muted'} delivery-feedback-label`;
+        labelEl.innerHTML = cls === 'mau'
+          ? '<i class="bi bi-exclamation-triangle-fill me-1"></i>Descreva o problema com o produto ou entrega (obrigatório):'
+          : 'Comentário sobre a entrega (opcional):';
+      }
+      if (textEl) {
+        textEl.placeholder = cls === 'mau'
+          ? 'Ex: Produto chegou danificado, faltou 1 unidade, veio trocado...'
+          : 'Conte como foi a entrega, pontualidade e cuidado...';
+        if (cls === 'mau') textEl.focus();
+      }
+    };
+  });
+}
+
+export function readDeliveryFeedbackForm(rootEl, key) {
+  const classificacao = rootEl.querySelector(`.delivery-cls-value[data-picker="${key}"]`)?.value === 'mau' ? 'mau' : 'bom';
+  const estrelas = Number(rootEl.querySelector(`.delivery-star-value[data-picker="${key}"]`)?.value || (classificacao === 'mau' ? 1 : 5));
+  const textEl = rootEl.querySelector(`.delivery-feedback-comment[data-picker="${key}"]`);
+  const comentario = String(textEl?.value || '').trim();
+  if (classificacao === 'mau' && comentario.length < 3) {
+    if (textEl) textEl.focus();
+    return { valid: false, error: 'Descreva o problema com o produto ou entrega antes de enviar.', classificacao, estrelas, comentario };
+  }
+  return { valid: true, classificacao, estrelas, comentario };
+}
+
+
+

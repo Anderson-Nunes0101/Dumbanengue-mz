@@ -29,6 +29,14 @@ import {
   recalculateOrderTotals,
   recordOrderClientDecision,
   parseJsonSafe,
+  getFreightAssignmentsMap,
+  getDeliveryReceiptAndRatingsMap,
+  confirmClientDeliveryReceived,
+  submitDeliveryRating,
+  renderDeliveryFeedbackFormHtml,
+  bindDeliveryFeedbackForm,
+  readDeliveryFeedbackForm,
+  orderHasFreight,
   BENFICA_ORIGIN,
   MAPUTO_CENTER
 } from './supabase.js';
@@ -43,6 +51,7 @@ let currentUser = null;
 let pickerInstance = null;
 let liveTrackerInstance = null;
 let realtimeChannel = null;
+let livePollTimer = null;
 let systemConfig = await getSystemConfig();
 
 const { data: { session } } = await supabase.auth.getSession();
@@ -91,7 +100,7 @@ async function lookupCode(codigo) {
   // Search fretes, compras, solicitacoes
   const [freteRes, compraRes, solRes] = await Promise.all([
     safeQuery(supabase.from('fretes').select('*').eq('codigo_rastreio', clean).maybeSingle(), { data: null }),
-    safeQuery(supabase.from('compras').select('*, itens_compra(*)').eq('codigo_rastreio', clean).maybeSingle(), { data: null }),
+    safeQuery(supabase.from('compras').select('*, itens_compra(*), vendedor:vendedor_id(nome,email)').eq('codigo_rastreio', clean).maybeSingle(), { data: null }),
     safeQuery(supabase.from('solicitacoes').select('*, servicos(titulo, endereco)').eq('codigo_rastreio', clean).maybeSingle(), { data: null })
   ]);
 
@@ -121,7 +130,10 @@ async function lookupCode(codigo) {
 
   let linkedCompra = compra;
   if (!linkedCompra && frete?.compra_id) {
-    const c2 = await safeQuery(supabase.from('compras').select('id, codigo_rastreio, status, status_rastreio, cliente_decisao').eq('id', frete.compra_id).maybeSingle(), { data: null });
+    const c2 = await safeQuery(
+      supabase.from('compras').select('id, codigo_rastreio, status, status_rastreio, cliente_decisao, vendedor_id, cliente_id, itens_compra(id, nome, quantidade, preco), vendedor:vendedor_id(nome, email)').eq('id', frete.compra_id).maybeSingle(),
+      { data: null }
+    );
     linkedCompra = c2?.data || null;
   }
 
@@ -135,10 +147,49 @@ async function lookupCode(codigo) {
   const meta = getStatusMeta(currentStatus);
   const isRejected = ['recusada', 'recusado', 'cancelado'].includes(String(currentStatus).toLowerCase());
 
+  const codesToCheck = [...new Set([clean, frete?.codigo_rastreio, linkedCompra?.codigo_rastreio].filter(Boolean))];
+  const [assignMap, receiptRatings] = await Promise.all([
+    frete ? getFreightAssignmentsMap([frete]) : Promise.resolve(new Map()),
+    getDeliveryReceiptAndRatingsMap(codesToCheck)
+  ]);
+  const freteAssign = frete ? assignMap.get(String(frete.id)) : null;
+  const courierDisplayName = frete?.entregador_nome || freteAssign?.entregador_nome || '';
+  const courierDisplayPhone = frete?.entregador_telefone || freteAssign?.entregador_telefone || '';
+  const courierId = frete?.entregador_id || freteAssign?.staff_id || null;
+
+  const receiptRec = codesToCheck.map(c => receiptRatings.receiptMap.get(c)).find(Boolean) || null;
+  const ratingRec = codesToCheck.map(c => receiptRatings.ratingMap.get(c)).find(Boolean) || null;
+  const isReceived = Boolean(
+    receiptRec ||
+    frete?.cliente_confirmou_recebimento ||
+    String(frete?.status || '').toLowerCase() === 'recebido' ||
+    ['recebido', 'concluida'].includes(String(currentStatus || '').toLowerCase()) ||
+    compra?.recebido_em
+  );
+  const existingRating = ratingRec
+    || (frete?.avaliacao_entrega_estrelas
+      ? {
+          classificacao: frete.avaliacao_entrega_classificacao || (Number(frete.avaliacao_entrega_estrelas) <= 2 ? 'mau' : 'bom'),
+          estrelas: frete.avaliacao_entrega_estrelas,
+          comentario: frete.avaliacao_entrega_comentario
+        }
+      : null)
+    || (compra?.avaliacao_entrega_estrelas
+      ? {
+          classificacao: compra.avaliacao_entrega_classificacao || (Number(compra.avaliacao_entrega_estrelas) <= 2 ? 'mau' : 'bom'),
+          estrelas: compra.avaliacao_entrega_estrelas,
+          comentario: compra.avaliacao_entrega_comentario
+        }
+      : null);
+
   if (isCanceledStatus(currentStatus) || isCanceledStatus(frete?.status) || isCanceledStatus(solicitacao?.status) || isCanceledStatus(effectiveCompraStatus)) {
-    if (liveChannel) {
-      supabase.removeChannel(liveChannel);
-      liveChannel = null;
+    if (realtimeChannel) {
+      supabase.removeChannel(realtimeChannel);
+      realtimeChannel = null;
+    }
+    if (livePollTimer) {
+      clearInterval(livePollTimer);
+      livePollTimer = null;
     }
     container.innerHTML = `
       <div class="card border-0 shadow-sm mb-4 tab-animate" style="border: 1px solid var(--border-hairline) !important; border-radius: var(--radius-lg);">
@@ -147,6 +198,29 @@ async function lookupCode(codigo) {
           <h5 class="mb-2">Rastreamento indisponível</h5>
           <p class="text-muted small mb-3">
             O pedido <strong class="tabular-nums">${escapeHtml(clean)}</strong> foi cancelado e já não pode ser rastreado.
+          </p>
+          <a href="dashboard.html?tab=compras" class="btn btn-outline-primary btn-sm">Voltar às Minhas Compras</a>
+        </div>
+      </div>`;
+    return;
+  }
+
+  if (compra && !frete && !solicitacao && !orderHasFreight(compra, frete)) {
+    if (realtimeChannel) {
+      supabase.removeChannel(realtimeChannel);
+      realtimeChannel = null;
+    }
+    if (livePollTimer) {
+      clearInterval(livePollTimer);
+      livePollTimer = null;
+    }
+    container.innerHTML = `
+      <div class="card border-0 shadow-sm mb-4 tab-animate" style="border: 1px solid var(--border-hairline) !important; border-radius: var(--radius-lg);">
+        <div class="card-body p-4 text-center">
+          <span class="status-label warning mb-2"><i class="bi bi-truck-flatbed"></i>Sem Frete</span>
+          <h5 class="mb-2">Rastreamento indisponível</h5>
+          <p class="text-muted small mb-3">
+            O pedido <strong class="tabular-nums">${escapeHtml(clean)}</strong> foi registado sem frete. Carrinhos sem frete não podem ser rastreados.
           </p>
           <a href="dashboard.html?tab=compras" class="btn btn-outline-primary btn-sm">Voltar às Minhas Compras</a>
         </div>
@@ -183,6 +257,16 @@ async function lookupCode(codigo) {
           ? (parsed.removed_names ? `Itens indisponíveis: ${parsed.removed_names}` : 'Pedido cancelado pelo cliente')
           : `Removidos: ${parsed.removed_names || '—'} · Novo total: ${formatMoney(parsed.new_total || 0)}`;
       }
+      if (parsed._kind === 'freight_staff_assign') {
+        return `Entregador: ${parsed.entregador_nome || 'Equipa'}${parsed.entregador_telefone ? ` (${parsed.entregador_telefone})` : ''}`;
+      }
+      if (parsed._kind === 'delivery_received') {
+        return `Recebimento confirmado por ${parsed.cliente_nome || 'Cliente'}`;
+      }
+      if (parsed._kind === 'delivery_rating') {
+        const clsText = parsed.classificacao === 'mau' ? 'MAU' : 'BOM';
+        return `[${clsText}] ${'★'.repeat(parsed.estrelas || 5)} (${parsed.estrelas || 5}/5)${parsed.comentario ? ` — "${parsed.comentario}"` : ''}`;
+      }
     }
     return String(desc);
   };
@@ -212,7 +296,7 @@ async function lookupCode(codigo) {
     const { availMap, decisionMap } = compraStateMaps;
     compraItemsWithAvail = resolveOrderItemsWithAvailability(compra, availMap, decisionMap);
     compraCalc = recalculateOrderTotals(compra, compraItemsWithAvail, Number(systemConfig.taxa_plataforma_percent ?? 10));
-    const isClosed = ['recusada', 'recusado', 'cancelado', 'entregue', 'concluida'].includes(String(currentStatus).toLowerCase());
+    const isClosed = ['recusada', 'recusado', 'cancelado', 'entregue', 'recebido', 'concluida'].includes(String(currentStatus).toLowerCase());
     const canClientDecide = currentUser && compra.cliente_id === currentUser.id && compraCalc.hasUnavailable && !isClosed;
 
     compraCartHtml = `
@@ -280,6 +364,71 @@ async function lookupCode(codigo) {
 
         <div class="tracking-stepper mb-4">${stepperHtml}</div>
 
+        ${(() => {
+          const isClientOwner = Boolean(
+            currentUser && (
+              (frete && frete.cliente_id === currentUser.id) ||
+              (compra && compra.cliente_id === currentUser.id) ||
+              (linkedCompra && linkedCompra.cliente_id === currentUser.id)
+            )
+          );
+          const isDeliveredStage = String(currentStatus).toLowerCase() === 'entregue' || String(frete?.status || '').toLowerCase() === 'entregue';
+          if (!isClientOwner || isRejected) return '';
+
+          if (isDeliveredStage && !isReceived) {
+            return `
+              <div class="alert alert-success border mb-4">
+                <div class="d-flex justify-content-between align-items-center flex-wrap gap-2">
+                  <div>
+                    <div class="fw-bold"><i class="bi bi-box2-check-fill me-1"></i>O entregador marcou este pedido como entregue!</div>
+                    <div class="small">Confirme abaixo quando receber em mãos para poder avaliar a entrega.</div>
+                  </div>
+                  <button type="button" class="btn btn-success btn-sm" id="btnTrackMarkReceived">
+                    <i class="bi bi-patch-check-fill me-1"></i>Marcar como Recebido
+                  </button>
+                </div>
+              </div>`;
+          }
+          if (isReceived && !existingRating) {
+            const feedbackProducts = (compraItemsWithAvail.length ? compraItemsWithAvail : (linkedCompra?.itens_compra || [])).map(it => ({
+              id: it.id || null,
+              nome: it.nome || 'Produto',
+              quantidade: Number(it.quantidade || 1),
+              preco: Number(it.preco || 0)
+            }));
+            return `
+              <div class="card border-success bg-light mb-4">
+                <div class="card-body">
+                  <div class="d-flex justify-content-between align-items-center flex-wrap gap-2 mb-2">
+                    <span class="fw-bold text-success"><i class="bi bi-patch-check-fill me-1"></i>Entrega recebida! Avalie a entrega</span>
+                    ${courierDisplayName ? `<span class="small text-muted">Entregador: <strong>${escapeHtml(courierDisplayName)}</strong></span>` : ''}
+                  </div>
+                  ${renderDeliveryFeedbackFormHtml('track-delivery', { produtos: feedbackProducts })}
+                  <button type="button" class="btn btn-primary btn-sm" id="btnTrackSubmitRating">
+                    <i class="bi bi-send-check me-1"></i>Enviar Feedback da Entrega
+                  </button>
+                </div>
+              </div>`;
+          }
+          if (isReceived && existingRating) {
+            const isMau = existingRating.classificacao === 'mau';
+            return `
+              <div class="alert ${isMau ? 'alert-danger' : 'alert-light'} border mb-4">
+                <div class="d-flex align-items-center flex-wrap gap-2">
+                  <span class="status-label success"><i class="bi bi-patch-check-fill"></i>Recebido pelo cliente</span>
+                  <span class="status-label ${isMau ? 'danger' : 'success'}">
+                    <i class="bi ${isMau ? 'bi-hand-thumbs-down-fill' : 'bi-hand-thumbs-up-fill'}"></i>
+                    ${isMau ? 'Mau' : 'Bom'}
+                  </span>
+                  <span class="text-warning fw-bold">${'★'.repeat(existingRating.estrelas || 5)}</span>
+                  <span class="small text-muted tabular-nums">(${existingRating.estrelas || 5}/5)</span>
+                </div>
+                ${existingRating.comentario ? `<div class="small mt-1">"${escapeHtml(existingRating.comentario)}"</div>` : ''}
+              </div>`;
+          }
+          return '';
+        })()}
+
         ${compraCartHtml}
 
         <div class="row g-4">
@@ -294,7 +443,12 @@ async function lookupCode(codigo) {
             <div id="liveTrackerMap" class="map-frame"></div>
             ${frete ? `
             <div class="d-flex flex-wrap justify-content-between align-items-center gap-2 mt-2 small text-muted">
-              <span><i class="bi bi-truck me-1"></i>${escapeHtml(frete.entregador_nome || 'Motorista atribuído')} (${escapeHtml(frete.tipo_veiculo || 'moto')})</span>
+              <span>
+                <i class="bi bi-person-badge me-1 text-primary"></i>Entregador:
+                <strong class="text-dark">${escapeHtml(courierDisplayName || 'Aguardando atribuição')}</strong>
+                ${courierDisplayPhone ? ` · <span class="tabular-nums">${escapeHtml(courierDisplayPhone)}</span>` : ''}
+                (${escapeHtml(frete.tipo_veiculo || 'moto')})
+              </span>
               <span class="tabular-nums">Frete: <strong class="text-dark">${formatMoney(frete.valor_frete)}</strong></span>
             </div>` : ''}
           </div>` : ''}
@@ -320,7 +474,17 @@ async function lookupCode(codigo) {
         await safeUpdate(
           'compras',
           compra.id,
-          { valor_total: compraCalc.newTotal, taxa: compraCalc.newTaxa, status: 'aprovado', status_rastreio: 'aprovado', cliente_decisao: 'mantido_atualizado', cliente_decisao_em: new Date().toISOString() },
+          {
+            valor_total: compraCalc.newTotal,
+            taxa: compraCalc.newTaxa,
+            taxa_comprador_percent: compraCalc.effectiveBuyerFeePercent,
+            comissao_vendedor_valor: compraCalc.newSellerComm,
+            frete_valor: compraCalc.freteVal,
+            status: 'aprovado',
+            status_rastreio: 'aprovado',
+            cliente_decisao: 'mantido_atualizado',
+            cliente_decisao_em: new Date().toISOString()
+          },
           [{ valor_total: compraCalc.newTotal, taxa: compraCalc.newTaxa, status: 'aprovado', status_rastreio: 'aprovado' }, { valor_total: compraCalc.newTotal, taxa: compraCalc.newTaxa, status: 'aprovado' }]
         );
         await recordOrderClientDecision({
@@ -394,6 +558,64 @@ async function lookupCode(codigo) {
     }
   }
 
+  bindDeliveryFeedbackForm(container);
+
+  const btnTrackRec = document.getElementById('btnTrackMarkReceived');
+  if (btnTrackRec && currentUser) {
+    btnTrackRec.onclick = async () => {
+      btnTrackRec.disabled = true;
+      await confirmClientDeliveryReceived({
+        frete,
+        compra: compra || linkedCompra,
+        codigo: clean,
+        userId: currentUser.id,
+        entregadorId: courierId,
+        vendedorId: frete?.vendedor_id || compra?.vendedor_id || linkedCompra?.vendedor_id || null,
+        actorName: currentUser.email || 'Cliente'
+      });
+      showToast('Recebimento confirmado! Agora pode avaliar a entrega.', 'success', true);
+      lookupCode(clean);
+      loadMyOrders();
+    };
+  }
+
+  const btnTrackRate = document.getElementById('btnTrackSubmitRating');
+  if (btnTrackRate && currentUser) {
+    btnTrackRate.onclick = async () => {
+      const fb = readDeliveryFeedbackForm(container, 'track-delivery');
+      if (!fb.valid) {
+        showToast(fb.error, 'warning', true);
+        return;
+      }
+      btnTrackRate.disabled = true;
+      const targetCompra = compra || linkedCompra;
+      const prodList = (compraItemsWithAvail.length ? compraItemsWithAvail : (targetCompra?.itens_compra || [])).map(it => ({
+        id: it.id || null,
+        nome: it.nome || 'Produto',
+        quantidade: Number(it.quantidade || 1),
+        preco: Number(it.preco || 0)
+      }));
+      await submitDeliveryRating({
+        frete,
+        compra: targetCompra,
+        codigo: clean,
+        classificacao: fb.classificacao,
+        estrelas: fb.estrelas,
+        comentario: fb.comentario,
+        produtos: prodList,
+        userId: currentUser.id,
+        userName: currentUser.email || 'Cliente',
+        entregadorId: courierId,
+        entregadorNome: courierDisplayName,
+        vendedorId: frete?.vendedor_id || targetCompra?.vendedor_id || null,
+        vendedorNome: targetCompra?.vendedor?.nome || targetCompra?.vendedor?.email || ''
+      });
+      showToast('Feedback da entrega enviado! Obrigado.', 'success', true);
+      lookupCode(clean);
+      loadMyOrders();
+    };
+  }
+
   if (hasMap) {
     const mapPayload = frete || {
       origem_lat: MAPUTO_CENTER.lat,
@@ -413,6 +635,10 @@ function subscribeLiveFreight(freteId, codigo) {
   if (realtimeChannel) {
     supabase.removeChannel(realtimeChannel);
     realtimeChannel = null;
+  }
+  if (livePollTimer) {
+    clearInterval(livePollTimer);
+    livePollTimer = null;
   }
 
   realtimeChannel = supabase
@@ -434,6 +660,19 @@ function subscribeLiveFreight(freteId, codigo) {
       lookupCode(codigo);
     })
     .subscribe();
+
+  livePollTimer = setInterval(async () => {
+    const { data: latest } = await safeQuery(
+      supabase.from('fretes').select('entregador_lat,entregador_lng,status').eq('id', freteId).maybeSingle(),
+      { data: null }
+    );
+    if (latest && liveTrackerInstance && latest.entregador_lat && latest.entregador_lng) {
+      liveTrackerInstance.updateCourierPosition(latest.entregador_lat, latest.entregador_lng);
+      const m = liveTrackerInstance.getRemainingMetrics();
+      const badge = document.getElementById('liveEtaBadge');
+      if (badge) badge.textContent = `${m.km} km restantes · ~${m.eta} min`;
+    }
+  }, 5000);
 }
 
 async function loadMyOrders() {
@@ -456,6 +695,12 @@ async function loadMyOrders() {
 
   const compraCodes = (compras || []).map(c => c.codigo_rastreio || `CMP-${c.id}`);
   const { decisionMap } = await getOrderStateMaps(compraCodes);
+  const freteByCompra = new Map();
+  const freteById = new Map();
+  (fretes || []).forEach(f => {
+    if (f.compra_id) freteByCompra.set(String(f.compra_id), f);
+    if (f.id) freteById.set(String(f.id), f);
+  });
 
   const combined = [
     ...(fretes || []).map(f => ({
@@ -464,23 +709,29 @@ async function loadMyOrders() {
       status: f.status,
       valor: f.valor_frete,
       data: f.criado_em,
-      tipo: 'Frete'
+      tipo: 'Frete',
+      trackable: true
     })),
-    ...(compras || []).map(c => ({
-      codigo: c.codigo_rastreio || `CMP-${c.id}`,
-      titulo: `Encomenda de Produtos #${c.id}`,
-      status: getEffectiveOrderStatus(c, decisionMap),
-      valor: c.valor_total,
-      data: c.criado_em,
-      tipo: 'Produto'
-    })),
+    ...(compras || []).map(c => {
+      const linkedFrete = freteByCompra.get(String(c.id)) || (c.frete_id ? freteById.get(String(c.frete_id)) : null) || null;
+      return {
+        codigo: c.codigo_rastreio || `CMP-${c.id}`,
+        titulo: `Encomenda de Produtos #${c.id}`,
+        status: getEffectiveOrderStatus(c, decisionMap),
+        valor: c.valor_total,
+        data: c.criado_em,
+        tipo: 'Produto',
+        trackable: orderHasFreight(c, linkedFrete)
+      };
+    }),
     ...(sols || []).map(s => ({
       codigo: s.codigo_rastreio || `SRV-${s.id}`,
       titulo: s.servicos?.titulo || `Serviço #${s.id}`,
       status: s.status,
       valor: s.frete_valor || null,
       data: s.criado_em,
-      tipo: 'Serviço'
+      tipo: 'Serviço',
+      trackable: true
     }))
   ].sort((a, b) => new Date(b.data) - new Date(a.data));
 
@@ -510,7 +761,9 @@ async function loadMyOrders() {
                   <span class="tabular-nums fw-semibold text-primary">${item.valor ? formatMoney(item.valor) : 'Serviço'}</span>
                   ${canceled
                     ? '<span class="small text-muted">Cancelado — sem rastreio</span>'
-                    : `<button type="button" class="btn btn-sm btn-outline-primary btnTrackItem" data-code="${escapeHtml(item.codigo)}"><i class="bi bi-geo-alt me-1"></i>Rastrear</button>`}
+                    : (!item.trackable
+                      ? '<span class="small text-muted">Sem frete — sem rastreio</span>'
+                      : `<button type="button" class="btn btn-sm btn-outline-primary btnTrackItem" data-code="${escapeHtml(item.codigo)}"><i class="bi bi-geo-alt me-1"></i>Rastrear</button>`)}
                 </div>
               </div>
             </div>

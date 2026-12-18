@@ -26,6 +26,11 @@ import {
   getStaffDirectoryMap,
   listStaffApprovalRequests,
   resolveStaffApprovalRequest,
+  assignStaffToFreight,
+  getFreightAssignmentsMap,
+  getStoreStarsMap,
+  getDeliveryReceiptAndRatingsMap,
+  orderHasFreight,
   MAPUTO_CENTER
 } from './supabase.js';
 import {
@@ -36,10 +41,38 @@ import {
   stopCourierGpsBroadcast,
   simulateCourierMovement
 } from './frete.js';
+import {
+  ORDER_LIFECYCLE_STAGES,
+  canAccessAdminTab,
+  getAdminSubRolesMap,
+  recordRichAudit,
+  listStaffEnterpriseMeta,
+  saveStaffEnterpriseMeta,
+  listExpenses,
+  addCashbookEntry,
+  getFinanceSettings,
+  getOrderRateSnapshotsMap,
+  computeOrderFinancials
+} from './financas.js';
+import {
+  renderEnterpriseOverview,
+  renderFinCaixa,
+  renderFinReceitas,
+  renderFinVendedores,
+  renderFinTaxas,
+  renderFinDespesas,
+  renderFinSaldos,
+  renderFinReembolsos,
+  renderFinCreditos,
+  renderFinRelatorios,
+  renderMarketing,
+  renderAuditoria
+} from './admin_financas.js';
 
 let user = null;
+let adminName = 'Admin';
+let adminSubRole = 'superadmin';
 
-let adminChartInstance = null;
 let stopSimFn = null;
 let activeTab = 'overview';
 
@@ -67,16 +100,21 @@ async function logAdminAction(acao, detalhes = '') {
 
 async function refreshPendingBadge() {
   try {
-    const [{ count: cCompras }, { count: cSols }, { count: cFretes }, staffReqs] = await Promise.all([
+    const [{ count: cCompras }, { count: cSols }, { count: cFretes }, staffReqs, receiptRatings] = await Promise.all([
       safeQuery(supabase.from('compras').select('*', { count: 'exact', head: true }).in('status', ['pendente', 'aguardando_aprovacao']), { count: 0 }),
       safeQuery(supabase.from('solicitacoes').select('*', { count: 'exact', head: true }).in('status', ['pendente', 'aguardando_aprovacao']), { count: 0 }),
       safeQuery(supabase.from('fretes').select('*', { count: 'exact', head: true }).eq('status', 'aguardando_aprovacao'), { count: 0 }),
-      listStaffApprovalRequests()
+      listStaffApprovalRequests(),
+      getDeliveryReceiptAndRatingsMap([])
     ]);
     const cStaff = (staffReqs || []).filter(r => r.status === 'pendente').length;
     const total = (cCompras || 0) + (cSols || 0) + (cFretes || 0) + cStaff;
     const el = document.getElementById('pendingBadge');
     if (el) el.textContent = String(total);
+
+    const mauCount = Array.from(receiptRatings?.ratingMap?.values() || []).filter(r => r.classificacao === 'mau').length;
+    const fbBadge = document.getElementById('feedbacksMauBadge');
+    if (fbBadge) fbBadge.textContent = mauCount > 0 ? String(mauCount) : '';
   } catch { /* ignore */ }
 }
 
@@ -188,10 +226,67 @@ async function runAutomaticSubscriptionSweep() {
 
 
 
+function confirmSensitiveAction(title, summary, onConfirm) {
+  openModal(title, `
+    <form id="formSensitiveConfirm">
+      <div class="alert alert-warning small">${escapeHtml(summary)}</div>
+      <div class="mb-3">
+        <label class="form-label small">Motivo obrigatório da operação</label>
+        <textarea class="form-control" name="motivo" rows="2" placeholder="Descreva o motivo para registo de auditoria..." required></textarea>
+      </div>
+      <div class="d-flex gap-2 justify-content-end">
+        <button type="button" class="btn btn-outline-light btn-sm" data-bs-dismiss="modal">Cancelar</button>
+        <button type="submit" class="btn btn-danger btn-sm">Confirmar Ação</button>
+      </div>
+    </form>`, modal => {
+    document.getElementById('formSensitiveConfirm').onsubmit = async e => {
+      e.preventDefault();
+      const motivo = String(new FormData(e.target).get('motivo') || '').trim();
+      if (!motivo) return;
+      modal.hide();
+      await onConfirm(motivo);
+    };
+  });
+}
+
+function getAdminCtx() {
+  return {
+    user,
+    adminName,
+    adminSubRole,
+    openModal,
+    confirmSensitiveAction,
+    statusPill,
+    refreshPendingBadge,
+    runAutomaticSubscriptionSweep
+  };
+}
+
 function rota(t) {
   refreshPendingBadge();
   refreshAdminNotifBadge();
-  if (t === 'overview') return renderOverview();
+  if (!canAccessAdminTab(adminSubRole, t)) {
+    document.getElementById('conteudo').innerHTML = `
+      <div class="admin-surface p-4 text-center">
+        <i class="bi bi-shield-lock fs-2 text-warning d-block mb-2"></i>
+        <h6>Sem permissão para esta área</h6>
+        <p class="text-secondary small mb-0">O seu perfil (${escapeHtml(adminSubRole)}) não tem acesso ao módulo "${escapeHtml(t)}".</p>
+      </div>`;
+    return;
+  }
+  const ctx = getAdminCtx();
+  if (t === 'overview') return renderEnterpriseOverview(ctx);
+  if (t === 'fin_caixa') return renderFinCaixa(ctx);
+  if (t === 'fin_receitas') return renderFinReceitas(ctx);
+  if (t === 'fin_vendedores') return renderFinVendedores(ctx);
+  if (t === 'fin_taxas') return renderFinTaxas(ctx);
+  if (t === 'fin_despesas') return renderFinDespesas(ctx);
+  if (t === 'fin_saldos') return renderFinSaldos(ctx);
+  if (t === 'fin_reembolsos') return renderFinReembolsos(ctx);
+  if (t === 'fin_creditos') return renderFinCreditos(ctx);
+  if (t === 'fin_relatorios') return renderFinRelatorios(ctx);
+  if (t === 'marketing') return renderMarketing(ctx);
+  if (t === 'auditoria') return renderAuditoria(ctx);
   if (t === 'notificacoes') return renderNotificacoes();
   if (t === 'aprovacoes') return renderAprovacoes();
   if (t === 'fretes') return renderFretes();
@@ -206,6 +301,7 @@ function rota(t) {
   if (t === 'pedidos_loja') return renderPedidosLoja();
   if (t === 'solicitacoes') return renderSolicitacoes();
   if (t === 'convites') return renderConvites();
+  if (t === 'feedbacks') return renderFeedbacks();
   if (t === 'avaliacoes') return renderAvals();
   if (t === 'config') return renderConfig();
   if (t === 'sql') return renderSqlAndLogs();
@@ -214,139 +310,6 @@ function rota(t) {
 function statusPill(status) {
   const m = getStatusMeta(status);
   return `<span class="status-label ${m.cls}"><i class="bi ${m.icon}"></i>${escapeHtml(m.label)}</span>`;
-}
-
-// 1. EXECUTIVE OVERVIEW
-async function renderOverview() {
-  const [
-    { data: compras = [] },
-    { data: sols = [] },
-    { data: profiles = [] },
-    { data: fretes = [] },
-    { data: lojas = [] }
-  ] = await Promise.all([
-    safeQuery(supabase.from('compras').select('id, status, valor_total, criado_em'), { data: [] }),
-    safeQuery(supabase.from('solicitacoes').select('id, status, criado_em'), { data: [] }),
-    safeQuery(supabase.from('profiles').select('id, role, subscricao_ativa'), { data: [] }),
-    safeQuery(supabase.from('fretes').select('id, status, valor_frete'), { data: [] }),
-    safeQuery(supabase.from('lojas').select('id, status'), { data: [] })
-  ]);
-
-  const receitaCompras = (compras || [])
-    .filter(c => !['recusada', 'cancelado'].includes(String(c.status).toLowerCase()))
-    .reduce((s, c) => s + Number(c.valor_total || 0), 0);
-  const pendentesAprov = (compras || []).filter(c => c.status === 'pendente').length +
-    (sols || []).filter(s => s.status === 'pendente').length +
-    (fretes || []).filter(f => f.status === 'aguardando_aprovacao').length;
-  const fretesAtivos = (fretes || []).filter(f => !['entregue', 'cancelado'].includes(f.status)).length;
-  const vendedoresAtivos = (profiles || []).filter(p => p.role === 'vendedor' && p.subscricao_ativa).length;
-
-  document.getElementById('conteudo').innerHTML = `
-    <div class="d-flex justify-content-between align-items-center flex-wrap gap-3 mb-4">
-      <div>
-        <h3 class="mb-1">Visão Geral da Plataforma</h3>
-        <p class="text-secondary small mb-0">Monitorização de aprovações, receitas, fretes ao vivo e automações.</p>
-      </div>
-      <div class="d-flex gap-2">
-        <button class="btn btn-outline-primary btn-sm" id="btnRunSweep"><i class="bi bi-magic me-1"></i>Executar Automação Subscrições</button>
-        <button class="btn btn-primary btn-sm" id="btnGoAprovacoes"><i class="bi bi-check2-square me-1"></i>Fila de Aprovações (${pendentesAprov})</button>
-      </div>
-    </div>
-
-    <div class="row g-3 mb-4 tab-animate">
-      <div class="col-md-6 col-xl-3">
-        <div class="admin-surface p-3 h-100">
-          <div class="small text-secondary mb-1">Volume de Compras</div>
-          <div class="fs-4 fw-bold tabular-nums text-success">${formatMoney(receitaCompras)}</div>
-          <div class="small text-secondary tabular-nums">${compras?.length || 0} pedido(s) registados</div>
-        </div>
-      </div>
-      <div class="col-md-6 col-xl-3">
-        <div class="admin-surface p-3 h-100">
-          <div class="small text-secondary mb-1">Aprovações Pendentes</div>
-          <div class="fs-4 fw-bold tabular-nums text-warning">${pendentesAprov}</div>
-          <div class="small text-secondary">Aguardando liberação ao vendedor</div>
-        </div>
-      </div>
-      <div class="col-md-6 col-xl-3">
-        <div class="admin-surface p-3 h-100">
-          <div class="small text-secondary mb-1">Fretes Ativos</div>
-          <div class="fs-4 fw-bold tabular-nums text-info">${fretesAtivos}</div>
-          <div class="small text-secondary tabular-nums">${fretes?.length || 0} total de fretes</div>
-        </div>
-      </div>
-      <div class="col-md-6 col-xl-3">
-        <div class="admin-surface p-3 h-100">
-          <div class="small text-secondary mb-1">Ecossistema</div>
-          <div class="fs-4 fw-bold tabular-nums">${profiles?.length || 0} utilizadores</div>
-          <div class="small text-secondary tabular-nums">${vendedoresAtivos} vendedores ativos · ${lojas?.filter(l => l.status === 'aprovada').length || 0} lojas</div>
-        </div>
-      </div>
-    </div>
-
-    <div class="row g-4">
-      <div class="col-lg-8">
-        <div class="admin-surface p-4 h-100">
-          <h6 class="mb-3">Distribuição de Pedidos &amp; Serviços</h6>
-          <canvas id="adminChart" style="max-height:280px;"></canvas>
-        </div>
-      </div>
-      <div class="col-lg-4">
-        <div class="admin-surface p-4 h-100">
-          <h6 class="mb-3">Atalhos Rápidos</h6>
-          <div class="d-grid gap-2">
-            <button class="btn btn-outline-light btn-sm text-start" data-jump="aprovacoes"><i class="bi bi-shield-check me-2 text-warning"></i>Aprovar Compras &amp; Serviços</button>
-            <button class="btn btn-outline-light btn-sm text-start" data-jump="fretes"><i class="bi bi-geo-alt me-2 text-info"></i>Monitorar Fretes no Mapa</button>
-            <button class="btn btn-outline-light btn-sm text-start" data-jump="utilizadores"><i class="bi bi-person-gear me-2 text-success"></i>Gerir Utilizadores &amp; Planos</button>
-            <button class="btn btn-outline-light btn-sm text-start" data-jump="config"><i class="bi bi-sliders me-2 text-primary"></i>Tarifas de Frete &amp; Automação</button>
-          </div>
-        </div>
-      </div>
-    </div>
-  `;
-
-  document.getElementById('btnGoAprovacoes').onclick = () => {
-    document.querySelector('#tabs [data-t="aprovacoes"]').click();
-  };
-
-  document.querySelectorAll('[data-jump]').forEach(b => {
-    b.onclick = () => document.querySelector(`#tabs [data-t="${b.dataset.jump}"]`)?.click();
-  });
-
-  document.getElementById('btnRunSweep').onclick = async () => {
-    const count = await runAutomaticSubscriptionSweep();
-    showToast(`Automação concluída: ${count} subscrição(ões) expirada(s) atualizadas.`, 'success');
-    renderOverview();
-  };
-
-  if (window.Chart) {
-    if (adminChartInstance) adminChartInstance.destroy();
-    const ctx = document.getElementById('adminChart');
-    const cPend = (compras || []).filter(c => c.status === 'pendente').length;
-    const cAprov = (compras || []).filter(c => ['aprovado', 'em_preparacao', 'em_transito', 'entregue'].includes(c.status)).length;
-    const sPend = (sols || []).filter(s => s.status === 'pendente').length;
-    const sAprov = (sols || []).filter(s => ['aprovado_admin', 'aceita', 'em_andamento', 'concluida'].includes(s.status)).length;
-
-    adminChartInstance = new window.Chart(ctx, {
-      type: 'bar',
-      data: {
-        labels: ['Compras Pendentes', 'Compras Aprovadas', 'Serviços Pendentes', 'Serviços Aprovados', 'Fretes Ativos'],
-        datasets: [{
-          label: 'Quantidade',
-          data: [cPend, cAprov, sPend, sAprov, fretesAtivos],
-          backgroundColor: ['#d97706', '#059669', '#f59e0b', '#0f766e', '#2563eb'],
-          borderRadius: 8
-        }]
-      },
-      options: {
-        plugins: { legend: { display: false } },
-        scales: {
-          x: { ticks: { color: '#94a3b8' }, grid: { display: false } },
-          y: { ticks: { color: '#94a3b8', precision: 0 }, grid: { color: 'rgba(148,163,184,0.12)' } }
-        }
-      }
-    });
-  }
 }
 
 // 2. CENTRAL DE APROVAÇÕES (Admin aprova antes de liberar ao vendedor + solicitações de funcionários)
@@ -827,21 +790,34 @@ async function renderAprovacoes() {
   }
 }
 
-// 3. FRETES AO VIVO (YANGO-STYLE DISPATCH & LIVE MAP)
+// 3. FRETES AO VIVO (YANGO-STYLE DISPATCH, STAFF ASSIGNMENT & LIVE MAP)
 async function renderFretes() {
-  const { data: fretes = [] } = await safeQuery(
-    supabase
-      .from('fretes')
-      .select('*, cliente:cliente_id(nome,numero)')
-      .order('criado_em', { ascending: false }),
-    { data: [] }
-  );
+  const [{ data: fretes = [] }, { data: allProfiles = [] }, staffMap] = await Promise.all([
+    safeQuery(
+      supabase
+        .from('fretes')
+        .select('*, cliente:cliente_id(nome,numero)')
+        .order('criado_em', { ascending: false }),
+      { data: [] }
+    ),
+    safeQuery(supabase.from('profiles').select('id,nome,email,numero,role,ativo'), { data: [] }),
+    getStaffDirectoryMap()
+  ]);
+
+  const [assignMap, receiptRatings] = await Promise.all([
+    getFreightAssignmentsMap(fretes || []),
+    getDeliveryReceiptAndRatingsMap((fretes || []).map(f => f.codigo_rastreio).filter(Boolean))
+  ]);
+  const staffList = (allProfiles || []).filter(p => {
+    const marker = staffMap.get(String(p.id));
+    return p.role === 'funcionario' || p.role === 'entregador' || (marker && marker.ativo !== false);
+  });
 
   document.getElementById('conteudo').innerHTML = `
     <div class="d-flex justify-content-between align-items-center flex-wrap gap-2 mb-4">
       <div>
         <h3 class="mb-1">Gestão de Fretes &amp; GPS ao Vivo</h3>
-        <p class="text-secondary small mb-0">Atribua motoristas, atualize etapas e acompanhe rotas em tempo real.</p>
+        <p class="text-secondary small mb-0">Atribua um funcionário da equipa para realizar a entrega, atualize etapas e acompanhe rotas em tempo real.</p>
       </div>
     </div>
 
@@ -862,21 +838,29 @@ async function renderFretes() {
           <div style="max-height: 430px; overflow:auto;">
             ${(fretes || []).length ? fretes.map(f => {
               const canceled = isCanceledStatus(f.status);
+              const assign = assignMap.get(String(f.id));
+              const courierName = f.entregador_nome || assign?.entregador_nome || '';
+              const rec = receiptRatings.receiptMap.get(f.codigo_rastreio);
+              const rat = receiptRatings.ratingMap.get(f.codigo_rastreio)
+                || (f.avaliacao_entrega_estrelas ? { estrelas: f.avaliacao_entrega_estrelas, comentario: f.avaliacao_entrega_comentario } : null);
+              const isReceived = Boolean(rec || f.cliente_confirmou_recebimento || String(f.status || '').toLowerCase() === 'recebido');
+              const displayStatus = isReceived ? 'recebido' : f.status;
               return `
               <div class="border border-secondary border-opacity-25 rounded-3 p-3 mb-2">
                 <div class="d-flex justify-content-between align-items-start gap-2 mb-1">
                   <div>
                     <div class="small text-secondary tabular-nums">${escapeHtml(f.codigo_rastreio)} · ${f.distancia_km} km · ${formatMoney(f.valor_frete)}</div>
                     <strong class="small">${escapeHtml(f.origem_endereco || 'Origem')} → ${escapeHtml(f.destino_endereco || 'Destino')}</strong>
-                    <div class="small text-secondary">Cliente: ${escapeHtml(f.cliente?.nome || '—')} · Motorista: ${escapeHtml(f.entregador_nome || 'Não atribuído')}</div>
+                    <div class="small text-secondary">Cliente: ${escapeHtml(f.cliente?.nome || '—')} · Entregador: <strong class="text-light">${escapeHtml(courierName || 'Não atribuído')}</strong></div>
+                    ${rat ? `<div class="small mt-1 text-warning">Avaliação entrega: ${'★'.repeat(rat.estrelas || 5)} (${rat.estrelas || 5}/5)${rat.comentario ? ` — <span class="text-secondary">"${escapeHtml(rat.comentario)}"</span>` : ''}</div>` : ''}
                   </div>
-                  ${statusPill(f.status)}
+                  ${statusPill(displayStatus)}
                 </div>
                 ${canceled
                   ? '<div class="small text-secondary mt-2">Frete cancelado — rastreio desativado.</div>'
                   : `<div class="d-flex gap-1 flex-wrap mt-2">
                       <button class="btn btn-sm btn-outline-light btnViewMap" data-id="${f.id}">Ver Mapa</button>
-                      <button class="btn btn-sm btn-outline-info btnAssignDriver" data-id="${f.id}">Motorista</button>
+                      <button class="btn btn-sm btn-outline-info btnAssignDriver" data-id="${f.id}">Atribuir Funcionário / Motorista</button>
                       <button class="btn btn-sm btn-primary btnSimRoute" data-id="${f.id}">Simular Rota </button>
                       <button class="btn btn-sm btn-outline-success btnBroadcastGps" data-id="${f.id}">Meu GPS</button>
                       <a href="rastreio.html?codigo=${encodeURIComponent(f.codigo_rastreio)}" target="_blank" class="btn btn-sm btn-outline-secondary">Link Cliente</a>
@@ -912,15 +896,31 @@ async function renderFretes() {
   document.querySelectorAll('.btnAssignDriver').forEach(b => b.onclick = () => {
     const f = fretes.find(x => String(x.id) === String(b.dataset.id));
     if (!f) return;
-    openModal('Atribuir Entregador & Status', `
+    const assign = assignMap.get(String(f.id));
+    const currentStaffId = f.entregador_id || assign?.staff_id || '';
+    const currentName = f.entregador_nome || assign?.entregador_nome || '';
+    const currentPhone = f.entregador_telefone || assign?.entregador_telefone || '';
+
+    openModal('Atribuir Funcionário / Entregador ao Frete', `
       <form id="formDriver">
         <div class="mb-2">
-          <label class="form-label small">Nome do Entregador</label>
-          <input class="form-control" name="entregador_nome" value="${escapeHtml(f.entregador_nome || '')}" required>
+          <label class="form-label small">Escolher Funcionário da Equipa (Opcional)</label>
+          <select class="form-select" name="staff_id" id="selStaffFrete">
+            <option value="">Entrada manual / Entregador externo...</option>
+            ${staffList.map(st => {
+              const cargo = staffMap.get(String(st.id))?.cargo || st.role;
+              return `<option value="${st.id}" data-nome="${escapeHtml(st.nome || st.email || '')}" data-tel="${escapeHtml(st.numero || '')}" ${String(currentStaffId) === String(st.id) ? 'selected' : ''}>${escapeHtml(st.nome || st.email)} (${escapeHtml(cargo)})</option>`;
+            }).join('')}
+          </select>
+          <div class="form-text text-secondary">O funcionário selecionado receberá notificação e poderá partilhar GPS ao vivo no Painel de Funcionário.</div>
+        </div>
+        <div class="mb-2">
+          <label class="form-label small">Nome do Entregador (visível ao cliente)</label>
+          <input class="form-control" name="entregador_nome" id="inpDriverName" value="${escapeHtml(currentName)}" required>
         </div>
         <div class="mb-2">
           <label class="form-label small">Telefone</label>
-          <input class="form-control" name="entregador_telefone" value="${escapeHtml(f.entregador_telefone || '')}">
+          <input class="form-control" name="entregador_telefone" id="inpDriverPhone" value="${escapeHtml(currentPhone)}">
         </div>
         <div class="mb-3">
           <label class="form-label small">Estado do Frete</label>
@@ -929,29 +929,48 @@ async function renderFretes() {
               .map(st => `<option value="${st}" ${f.status === st ? 'selected' : ''}>${getStatusMeta(st).label}</option>`).join('')}
           </select>
         </div>
-        <button class="btn btn-primary w-100" type="submit">Guardar</button>
+        <button class="btn btn-primary w-100" type="submit">Atribuir &amp; Notificar</button>
       </form>`, (modal) => {
+      const selStaff = document.getElementById('selStaffFrete');
+      selStaff.onchange = () => {
+        const opt = selStaff.selectedOptions[0];
+        if (opt && opt.value) {
+          document.getElementById('inpDriverName').value = opt.dataset.nome || '';
+          if (opt.dataset.tel) document.getElementById('inpDriverPhone').value = opt.dataset.tel;
+        }
+      };
+
       document.getElementById('formDriver').onsubmit = async e => {
         e.preventDefault();
         const fd = new FormData(e.target);
         const st = fd.get('status');
-        await supabase.from('fretes').update({
-          entregador_nome: fd.get('entregador_nome'),
-          entregador_telefone: fd.get('entregador_telefone'),
+        const staffId = fd.get('staff_id') || null;
+        const nome = fd.get('entregador_nome');
+        const telefone = fd.get('entregador_telefone');
+
+        await assignStaffToFreight({
+          frete: f,
+          staffId,
+          entregadorNome: nome,
+          entregadorTelefone: telefone,
           status: st,
-          aprovado_admin: true
-        }).eq('id', f.id);
-        await recordTrackingEvent({
-          codigo_rastreio: f.codigo_rastreio,
-          tipo_referencia: 'frete',
-          referencia_id: f.id,
-          status: st,
-          titulo: `Frete atualizado: ${getStatusMeta(st).label}`,
-          descricao: `Motorista: ${fd.get('entregador_nome')}`,
-          ator_id: user.id
+          adminId: user.id
+        });
+        if (st === 'entregue' && f.compra_id) {
+          await safeUpdate('compras', f.compra_id, { status: 'entregue', status_rastreio: 'entregue' }, { status: 'entregue' });
+        }
+        await recordRichAudit({
+          admin_id: user.id,
+          admin_nome: adminName,
+          sub_role: adminSubRole,
+          acao: 'Entregador Atribuído ao Frete',
+          entidade: f.codigo_rastreio,
+          valor_anterior: currentName || 'Não atribuído',
+          valor_novo: `${nome} (${getStatusMeta(st).label})`,
+          motivo: staffId ? 'Atribuição a funcionário da equipa' : 'Atribuição manual'
         });
         modal.hide();
-        showToast('Frete atualizado!');
+        showToast('Entregador atribuído e notificado!', 'success');
         renderFretes();
       };
     });
@@ -1109,25 +1128,30 @@ async function renderProdutos() {
 
 // 6. LOJAS
 async function renderLojas() {
-  const { data } = await supabase.from('lojas').select('*, profiles:vendedor_id(nome,email)').order('criado_em', { ascending: false });
+  const { data = [] } = await supabase.from('lojas').select('*, profiles:vendedor_id(nome,email)').order('criado_em', { ascending: false });
+  const starsMap = await getStoreStarsMap((data || []).map(l => l.id), user.id);
   document.getElementById('conteudo').innerHTML = `
     <h4 class="mb-3">Lojas (${data?.length || 0})</h4>
     <div class="admin-surface p-3">
       <div class="table-responsive">
         <table class="table table-admin table-striped align-middle mb-0">
-          <thead><tr><th>Loja</th><th>Tipo</th><th>Vendedor</th><th>Estado</th><th class="text-end">Ações</th></tr></thead>
-          <tbody>${(data || []).map(l => `
+          <thead><tr><th>Loja</th><th>Tipo</th><th>Vendedor</th><th>Estrelas</th><th>Estado</th><th class="text-end">Ações</th></tr></thead>
+          <tbody>${(data || []).map(l => {
+            const sInfo = starsMap.get(String(l.id)) || { count: 0 };
+            return `
             <tr>
               <td><strong>${escapeHtml(l.nome)}</strong></td>
               <td>${escapeHtml(l.tipo || '—')}</td>
               <td>${escapeHtml(l.profiles?.nome || '—')}<br><small class="text-secondary">${escapeHtml(l.profiles?.email || '—')}</small></td>
+              <td class="tabular-nums text-warning"><i class="bi bi-star-fill me-1"></i>${sInfo.count}</td>
               <td>${statusPill(l.status || 'pendente')}</td>
               <td class="text-end">
                 <a href="loja.html?loja=${l.id}" target="_blank" class="btn btn-sm btn-outline-light">Ver</a>
                 ${l.status !== 'aprovada' ? `<button class="btn btn-sm btn-success btnAprovarLoja" data-id="${l.id}">Aprovar</button>` : ''}
                 <button class="btn btn-sm btn-outline-danger btnRecusarLoja" data-id="${l.id}">Recusar</button>
               </td>
-            </tr>`).join('')}
+            </tr>`;
+          }).join('')}
           </tbody>
         </table>
       </div>
@@ -1205,38 +1229,62 @@ async function renderCategorias() {
   });
 }
 
-// 8. COMPRAS (All purchases + stage management + Cart viewer + unavailability tracking)
+// 8. COMPRAS (Ciclo de vida completo + ligação financeira + Ver Carrinho)
 async function renderCompras() {
-  const [{ data }, cfg] = await Promise.all([
+  const [{ data }, cfg, finCfg] = await Promise.all([
     supabase.from('compras')
       .select('*, itens_compra(*), cliente:cliente_id(nome,email), vendedor:vendedor_id(nome,email)')
       .order('criado_em', { ascending: false }),
-    getSystemConfig()
+    getSystemConfig(),
+    getFinanceSettings()
   ]);
 
   const allItems = (data || []).flatMap(c => c.itens_compra || []);
   const allCodes = (data || []).map(c => c.codigo_rastreio || `CMP-${c.id}`);
-  const [prodMap, stateMaps] = await Promise.all([
+  const [prodMap, stateMaps, snapshotMap, freteListRes] = await Promise.all([
     fetchProductsMapForItems(allItems),
-    getOrderStateMaps(allCodes)
+    getOrderStateMaps(allCodes),
+    getOrderRateSnapshotsMap(allCodes),
+    safeQuery(supabase.from('fretes').select('id, compra_id'), { data: [] })
   ]);
   const { availMap, decisionMap } = stateMaps;
+  const freteByCompra = new Map();
+  const freteById = new Map();
+  (freteListRes?.data || []).forEach(f => {
+    if (f.compra_id) freteByCompra.set(String(f.compra_id), f);
+    if (f.id) freteById.set(String(f.id), f);
+  });
   const taxaPercent = Number(cfg.taxa_plataforma_percent ?? 10);
 
   document.getElementById('conteudo').innerHTML = `
-    <h4 class="mb-3">Compras (${data?.length || 0})</h4>
-    ${(data || []).map(c => {
+    <div class="d-flex justify-content-between align-items-center flex-wrap gap-2 mb-3">
+      <div>
+        <h4 class="mb-0">Gestão de Pedidos &amp; Compras (${data?.length || 0})</h4>
+        <p class="text-secondary small mb-0">Ciclo de vida completo, taxas fixadas na compra e ligação direta ao Livro de Caixa.</p>
+      </div>
+      <input type="search" id="searchComprasAdmin" class="form-control form-control-sm" style="width:240px;" placeholder="Pesquisar código, cliente ou vendedor...">
+    </div>
+    <div id="comprasAdminList"></div>`;
+
+  function drawCompras(q = '') {
+    const filtered = (data || []).filter(c => {
+      const code = c.codigo_rastreio || `CMP-${c.id}`;
+      return `${code} ${c.cliente?.nome || ''} ${c.vendedor?.nome || ''}`.toLowerCase().includes(q.toLowerCase());
+    });
+
+    document.getElementById('comprasAdminList').innerHTML = filtered.map(c => {
       const code = c.codigo_rastreio || `CMP-${c.id}`;
       const itemsWithAvail = resolveOrderItemsWithAvailability(c, availMap, decisionMap);
       const calc = recalculateOrderTotals(c, itemsWithAvail, taxaPercent);
-      const st = getEffectiveOrderStatus(c, decisionMap);
+      const fin = computeOrderFinancials(c, finCfg, snapshotMap, decisionMap);
+      const st = fin.status;
       const clientDec = c.cliente_decisao || decisionMap.get(code)?.decision || null;
       const decMeta = decisionMap.get(code);
       return `
         <div class="admin-surface p-3 mb-3">
           <div class="d-flex justify-content-between align-items-start flex-wrap gap-2">
             <div>
-              <div class="small text-secondary tabular-nums">${escapeHtml(code)} · ${formatDate(c.criado_em)}</div>
+              <div class="small text-secondary tabular-nums">${escapeHtml(code)} · ${formatDate(c.criado_em)} · Pgto: <strong>${escapeHtml(fin.metodo_pagamento)}</strong></div>
               <strong>${escapeHtml(c.cliente?.nome || 'Cliente')}</strong> → Vendedor: <strong>${escapeHtml(c.vendedor?.nome || '—')}</strong>
             </div>
             <div class="d-flex align-items-center gap-2 flex-wrap">
@@ -1246,12 +1294,21 @@ async function renderCompras() {
               </button>
             </div>
           </div>
+
+          <div class="row g-2 mt-2 small text-secondary">
+            <div class="col-6 col-md-3">Produtos: <strong class="text-light tabular-nums">${formatMoney(fin.productsSubtotal)}</strong></div>
+            <div class="col-6 col-md-3">Taxa Comprador (${fin.buyerPct}%): <strong class="text-primary tabular-nums">${formatMoney(fin.buyerFeeValue)}</strong></div>
+            <div class="col-6 col-md-3">Comissão Vend. (${fin.sellerPct}%): <strong class="text-info tabular-nums">${formatMoney(fin.sellerCommValue)}</strong></div>
+            <div class="col-6 col-md-3">Frete: <strong class="text-warning tabular-nums">${formatMoney(fin.freteVal)}</strong></div>
+          </div>
+
           <div class="small text-secondary mt-2">
             ${itemsWithAvail.map(item => `
               <span class="${item.disponivel === false ? 'text-danger text-decoration-line-through' : ''}">
                 ${escapeHtml(item.nome)} ×${item.quantidade || 1} (${formatMoney(item.preco)})${item.disponivel === false ? ' [INDISPONÍVEL]' : ''}
               </span>`).join(' · ')}
           </div>
+
           ${calc.hasUnavailable ? `
             <div class="small text-warning mt-2">
               <i class="bi bi-exclamation-triangle me-1"></i>Itens indisponíveis detetados · Total recalculado: <strong>${formatMoney(calc.newTotal)}</strong>
@@ -1260,80 +1317,177 @@ async function renderCompras() {
             <div class="small text-info mt-2">
               <i class="bi bi-info-circle me-1"></i>Decisão do cliente: <strong>${escapeHtml(clientDec)}</strong>${decMeta?.removed_names ? ` (Removidos: ${escapeHtml(decMeta.removed_names)})` : ''}
             </div>` : ''}
+
           <div class="d-flex justify-content-between align-items-center flex-wrap gap-2 mt-3 pt-2 border-top border-secondary border-opacity-25">
             <strong class="tabular-nums text-success">Total: ${formatMoney(calc.hasUnavailable ? calc.newTotal : (clientDec === 'mantido_atualizado' && decMeta?.new_total !== undefined ? decMeta.new_total : c.valor_total))}</strong>
-            <div class="d-flex gap-2 flex-wrap">
+            <div class="d-flex gap-2 flex-wrap align-items-center">
+              <div class="input-group input-group-sm" style="width:auto;">
+                <select class="form-select form-select-sm selOrderStage" data-id="${c.id}">
+                  ${ORDER_LIFECYCLE_STAGES.map(s => `<option value="${s.id}" ${st === s.id ? 'selected' : ''}>${escapeHtml(s.label)}</option>`).join('')}
+                </select>
+                <button class="btn btn-outline-primary btnApplyOrderStage" data-id="${c.id}" data-code="${escapeHtml(code)}" data-cli="${c.cliente_id || ''}" data-rev="${fin.dumbanengueRevenue}" data-prev="${escapeHtml(st)}">Aplicar</button>
+              </div>
               ${['pendente', 'aguardando_aprovacao'].includes(String(st).toLowerCase()) ? `<button class="btn btn-sm btn-success btnAprovarCompra" data-id="${c.id}" data-code="${escapeHtml(code)}" data-cli="${c.cliente_id}" data-vend="${c.vendedor_id || ''}">Aprovar &amp; Liberar</button>` : ''}
-              ${!isCanceledStatus(st) ? `<a href="rastreio.html?codigo=${encodeURIComponent(code)}" target="_blank" class="btn btn-sm btn-outline-light">Rastreio</a>` : ''}
-              ${!['recusada', 'recusado', 'cancelado', 'entregue', 'concluida'].includes(String(st).toLowerCase()) ? `<button class="btn btn-sm btn-outline-danger btnRecusarCompra" data-id="${c.id}" data-code="${escapeHtml(code)}" data-cli="${c.cliente_id || ''}">Recusar</button>` : ''}
+              ${(() => {
+                const linkedF = freteByCompra.get(String(c.id)) || (c.frete_id ? freteById.get(String(c.frete_id)) : null) || null;
+                if (isCanceledStatus(st)) return '';
+                return orderHasFreight(c, linkedF)
+                  ? `<a href="rastreio.html?codigo=${encodeURIComponent(code)}" target="_blank" class="btn btn-sm btn-outline-light">Rastreio</a>`
+                  : '<span class="small text-secondary">Sem frete</span>';
+              })()}
+              ${!['recusada', 'recusado', 'cancelado', 'entregue', 'concluida', 'reembolsado'].includes(String(st).toLowerCase()) ? `<button class="btn btn-sm btn-outline-danger btnRecusarCompra" data-id="${c.id}" data-code="${escapeHtml(code)}" data-cli="${c.cliente_id || ''}">Recusar</button>` : ''}
             </div>
           </div>
         </div>`;
-    }).join('') || '<p class="text-secondary">Sem compras.</p>'}`;
+    }).join('') || '<p class="text-secondary">Sem compras.</p>';
 
-  document.querySelectorAll('.btnVerCarrinhoCompraList').forEach(b => b.onclick = () => {
-    const compra = (data || []).find(x => String(x.id) === String(b.dataset.id));
-    if (compra) openOrderCartAdminModal(compra, prodMap, availMap, taxaPercent, decisionMap);
-  });
+    document.querySelectorAll('.btnVerCarrinhoCompraList').forEach(b => b.onclick = () => {
+      const compra = (data || []).find(x => String(x.id) === String(b.dataset.id));
+      if (compra) openOrderCartAdminModal(compra, prodMap, availMap, taxaPercent, decisionMap);
+    });
 
-  document.querySelectorAll('.btnAprovarCompra').forEach(b => b.onclick = async () => {
-    b.disabled = true;
-    const res = await safeUpdate(
-      'compras',
-      b.dataset.id,
-      { status: 'aprovado', aprovado_admin: true, aprovado_admin_em: new Date().toISOString(), status_rastreio: 'aprovado' },
-      [{ status: 'aprovado' }, { status: 'aprovada' }, { status: 'aceita' }]
-    );
-    if (res.error) {
-      showToast('Erro ao aprovar compra: ' + res.error.message, 'danger');
-      b.disabled = false;
-      return;
-    }
-    await safeQuery(supabase.from('fretes').update({ status: 'procurando_entregador', aprovado_admin: true }).eq('compra_id', b.dataset.id));
-    await recordTrackingEvent({ codigo_rastreio: b.dataset.code, tipo_referencia: 'compra', referencia_id: b.dataset.id, status: res.data?.[0]?.status || 'aprovado', titulo: 'Compra aprovada pelo Admin', ator_id: user.id });
-    if (b.dataset.cli) await createNotification({ user_id: b.dataset.cli, titulo: 'Pedido Aprovado!', mensagem: `Seu pedido ${b.dataset.code} foi aprovado pelo Admin.`, tipo: 'success', link: `rastreio.html?codigo=${b.dataset.code}` });
-    if (b.dataset.vend) await createNotification({ user_id: b.dataset.vend, titulo: 'Novo pedido liberado', mensagem: `Pedido ${b.dataset.code} aprovado pelo Admin.`, tipo: 'info', link: 'dashboard.html?tab=compras' });
-    showToast('Compra aprovada!');
-    await refreshPendingBadge();
-    renderCompras();
-  });
+    document.querySelectorAll('.btnApplyOrderStage').forEach(b => b.onclick = async () => {
+      b.disabled = true;
+      const sel = document.querySelector(`.selOrderStage[data-id="${b.dataset.id}"]`);
+      const nextStage = sel?.value || 'aprovado';
+      const prevStage = b.dataset.prev || '';
+      const res = await safeUpdate(
+        'compras',
+        b.dataset.id,
+        { status: nextStage, status_rastreio: nextStage, estado_pagamento: nextStage === 'pagamento_confirmado' || nextStage === 'concluida' ? 'pago' : undefined },
+        [{ status: nextStage, status_rastreio: nextStage }, { status: nextStage }]
+      );
+      if (res.error) {
+        showToast('Erro ao atualizar etapa: ' + res.error.message, 'danger');
+        b.disabled = false;
+        return;
+      }
+      await recordTrackingEvent({
+        codigo_rastreio: b.dataset.code,
+        tipo_referencia: 'compra',
+        referencia_id: b.dataset.id,
+        status: nextStage,
+        titulo: `Ciclo do pedido atualizado: ${getStatusMeta(nextStage).label}`,
+        ator_id: user.id
+      });
+      if (nextStage === 'pagamento_confirmado' && Number(b.dataset.rev || 0) > 0) {
+        await addCashbookEntry({
+          tipo: 'entrada',
+          valor: Number(b.dataset.rev),
+          descricao: `Receita confirmada pedido ${b.dataset.code}`,
+          categoria: 'comissao',
+          referencia_pedido: b.dataset.code,
+          admin_id: user.id,
+          admin_nome: adminName
+        });
+      }
+      await recordRichAudit({
+        admin_id: user.id,
+        admin_nome: adminName,
+        sub_role: adminSubRole,
+        acao: 'Estado de Pedido Atualizado',
+        entidade: b.dataset.code,
+        valor_anterior: prevStage,
+        valor_novo: nextStage,
+        motivo: 'Gestão de ciclo de vida do pedido'
+      });
+      if (b.dataset.cli) {
+        await createNotification({
+          user_id: b.dataset.cli,
+          titulo: `Pedido ${b.dataset.code} atualizado`,
+          mensagem: `Novo estado: ${getStatusMeta(nextStage).label}.`,
+          tipo: 'info',
+          link: `rastreio.html?codigo=${b.dataset.code}`
+        });
+      }
+      showToast(`Estado atualizado para ${getStatusMeta(nextStage).label}!`, 'success');
+      renderCompras();
+    });
 
-  document.querySelectorAll('.btnRecusarCompra').forEach(b => b.onclick = async () => {
-    b.disabled = true;
-    const res = await safeUpdate(
-      'compras',
-      b.dataset.id,
-      { status: 'recusada', aprovado_admin: false, status_rastreio: 'recusada' },
-      [{ status: 'recusada' }, { status: 'recusado' }, { status: 'cancelado' }]
-    );
-    if (res.error) {
-      showToast('Erro ao recusar compra: ' + res.error.message, 'danger');
-      b.disabled = false;
-      return;
-    }
-    await recordTrackingEvent({ codigo_rastreio: b.dataset.code, tipo_referencia: 'compra', referencia_id: b.dataset.id, status: res.data?.[0]?.status || 'recusada', titulo: 'Compra recusada pelo Admin', ator_id: user.id });
-    if (b.dataset.cli) await createNotification({ user_id: b.dataset.cli, titulo: 'Pedido recusado', mensagem: `Pedido ${b.dataset.code} recusado pelo Admin.`, tipo: 'danger', link: `rastreio.html?codigo=${b.dataset.code}` });
-    showToast('Compra recusada.', 'warning');
-    await refreshPendingBadge();
-    renderCompras();
-  });
+    document.querySelectorAll('.btnAprovarCompra').forEach(b => b.onclick = async () => {
+      b.disabled = true;
+      const res = await safeUpdate(
+        'compras',
+        b.dataset.id,
+        { status: 'aprovado', aprovado_admin: true, aprovado_admin_em: new Date().toISOString(), status_rastreio: 'aprovado' },
+        [{ status: 'aprovado' }, { status: 'aprovada' }, { status: 'aceita' }]
+      );
+      if (res.error) {
+        showToast('Erro ao aprovar compra: ' + res.error.message, 'danger');
+        b.disabled = false;
+        return;
+      }
+      await safeQuery(supabase.from('fretes').update({ status: 'procurando_entregador', aprovado_admin: true }).eq('compra_id', b.dataset.id));
+      await recordTrackingEvent({ codigo_rastreio: b.dataset.code, tipo_referencia: 'compra', referencia_id: b.dataset.id, status: res.data?.[0]?.status || 'aprovado', titulo: 'Compra aprovada pelo Admin', ator_id: user.id });
+      if (b.dataset.cli) await createNotification({ user_id: b.dataset.cli, titulo: 'Pedido Aprovado!', mensagem: `Seu pedido ${b.dataset.code} foi aprovado pelo Admin.`, tipo: 'success', link: `rastreio.html?codigo=${b.dataset.code}` });
+      if (b.dataset.vend) await createNotification({ user_id: b.dataset.vend, titulo: 'Novo pedido liberado', mensagem: `Pedido ${b.dataset.code} aprovado pelo Admin.`, tipo: 'info', link: 'dashboard.html?tab=compras' });
+      showToast('Compra aprovada!');
+      await refreshPendingBadge();
+      renderCompras();
+    });
+
+    document.querySelectorAll('.btnRecusarCompra').forEach(b => b.onclick = async () => {
+      b.disabled = true;
+      const res = await safeUpdate(
+        'compras',
+        b.dataset.id,
+        { status: 'recusada', aprovado_admin: false, status_rastreio: 'recusada' },
+        [{ status: 'recusada' }, { status: 'recusado' }, { status: 'cancelado' }]
+      );
+      if (res.error) {
+        showToast('Erro ao recusar compra: ' + res.error.message, 'danger');
+        b.disabled = false;
+        return;
+      }
+      await recordTrackingEvent({ codigo_rastreio: b.dataset.code, tipo_referencia: 'compra', referencia_id: b.dataset.id, status: res.data?.[0]?.status || 'recusada', titulo: 'Compra recusada pelo Admin', ator_id: user.id });
+      if (b.dataset.cli) await createNotification({ user_id: b.dataset.cli, titulo: 'Pedido recusado', mensagem: `Pedido ${b.dataset.code} recusado pelo Admin.`, tipo: 'danger', link: `rastreio.html?codigo=${b.dataset.code}` });
+      showToast('Compra recusada.', 'warning');
+      await refreshPendingBadge();
+      renderCompras();
+    });
+  }
+
+  document.getElementById('searchComprasAdmin').addEventListener('input', e => drawCompras(e.target.value));
+  drawCompras();
 }
 
-// 9. UTILIZADORES (Live search, zero prompt(), role & subscription management)
+// 9. VENDEDORES & CLIENTES (Suspensão, verificação, subscrições e histórico)
 async function renderUsers() {
-  const { data = [] } = await supabase.from('profiles').select('*').order('criado_em', { ascending: false });
+  const [{ data = [] }, { data: compras = [] }] = await Promise.all([
+    safeQuery(supabase.from('profiles').select('*').order('criado_em', { ascending: false }), { data: [] }),
+    safeQuery(supabase.from('compras').select('id, cliente_id, vendedor_id, valor_total, status'), { data: [] })
+  ]);
+
+  const userStats = new Map();
+  (compras || []).forEach(c => {
+    if (c.cliente_id) {
+      const s = userStats.get(c.cliente_id) || { compCount: 0, compVal: 0, vendCount: 0, vendVal: 0 };
+      s.compCount++;
+      if (!isCanceledStatus(c.status)) s.compVal += Number(c.valor_total || 0);
+      userStats.set(c.cliente_id, s);
+    }
+    if (c.vendedor_id) {
+      const s = userStats.get(c.vendedor_id) || { compCount: 0, compVal: 0, vendCount: 0, vendVal: 0 };
+      s.vendCount++;
+      if (!isCanceledStatus(c.status)) s.vendVal += Number(c.valor_total || 0);
+      userStats.set(c.vendedor_id, s);
+    }
+  });
 
   document.getElementById('conteudo').innerHTML = `
     <div class="d-flex justify-content-between align-items-center flex-wrap gap-2 mb-3">
-      <h4 class="mb-0">Utilizadores (${data?.length || 0})</h4>
+      <div>
+        <h4 class="mb-0">Vendedores &amp; Clientes (${data?.length || 0})</h4>
+        <p class="text-secondary small mb-0">Aprovar, suspender, verificar contas, gerir subscrições e acompanhar compras/vendas.</p>
+      </div>
       <div class="d-flex flex-wrap gap-2">
-        <select id="filterRole" class="form-select form-select-sm" style="width:140px;">
+        <select id="filterRole" class="form-select form-select-sm" style="width:160px;">
           <option value="">Todos roles</option>
-          <option value="cliente">Cliente</option>
-          <option value="vendedor">Vendedor</option>
-          <option value="entregador">Entregador</option>
-          <option value="funcionario">Funcionário</option>
-          <option value="admin">Admin</option>
+          <option value="vendedor">Vendedores</option>
+          <option value="cliente">Clientes</option>
+          <option value="entregador">Entregadores</option>
+          <option value="funcionario">Funcionários</option>
+          <option value="admin">Admins</option>
         </select>
         <input type="search" id="searchUser" class="form-control form-control-sm" style="width:230px;" placeholder="Pesquisar nome ou email...">
       </div>
@@ -1341,7 +1495,7 @@ async function renderUsers() {
     <div class="admin-surface p-3">
       <div class="table-responsive">
         <table class="table table-admin table-striped align-middle mb-0">
-          <thead><tr><th>Nome</th><th>Contacto</th><th>Role</th><th>Subsc.</th><th>Expira</th><th class="text-end">Ações</th></tr></thead>
+          <thead><tr><th>Nome</th><th>Contacto</th><th>Role &amp; Estado</th><th>Atividade</th><th>Subsc.</th><th class="text-end">Ações</th></tr></thead>
           <tbody id="tbodyUsers"></tbody>
         </table>
       </div>
@@ -1356,27 +1510,44 @@ async function renderUsers() {
       return true;
     });
 
-    document.getElementById('tbodyUsers').innerHTML = filtered.map(u => `
+    document.getElementById('tbodyUsers').innerHTML = filtered.map(u => {
+      const st = userStats.get(u.id) || { compCount: 0, compVal: 0, vendCount: 0, vendVal: 0 };
+      const suspended = u.suspenso === true || u.ativo === false;
+      return `
       <tr>
         <td><strong>${escapeHtml(u.nome || '—')}</strong><br><small class="text-secondary">${escapeHtml(u.email || '—')}</small></td>
         <td class="tabular-nums">${escapeHtml(u.numero || '—')}</td>
-        <td><span class="status-label info">${escapeHtml(u.role)}</span></td>
+        <td>
+          <span class="status-label info">${escapeHtml(u.role)}</span>
+          ${suspended ? '<span class="status-label danger ms-1">Suspenso</span>' : ''}
+        </td>
+        <td class="small tabular-nums">
+          ${u.role === 'vendedor' ? `${st.vendCount} venda(s) · ${formatMoney(st.vendVal)}` : `${st.compCount} compra(s) · ${formatMoney(st.compVal)}`}
+        </td>
         <td>${u.subscricao_ativa ? '<span class="status-label success">Ativa</span>' : '<span class="status-label neutral">Inativa</span>'}</td>
-        <td class="tabular-nums small">${u.subscricao_expira_em ? formatDate(u.subscricao_expira_em) : '—'}</td>
         <td class="text-end">
           <button class="btn btn-sm btn-outline-light btnManageUser" data-id="${u.id}">Gerir</button>
         </td>
-      </tr>`).join('');
+      </tr>`;
+    }).join('');
 
     document.querySelectorAll('.btnManageUser').forEach(b => b.onclick = () => {
       const u = data.find(x => x.id === b.dataset.id);
       if (!u) return;
+      const suspended = u.suspenso === true || u.ativo === false;
       openModal(`Gerir: ${u.nome || u.email}`, `
         <form id="formManageUser">
           <div class="mb-2">
             <label class="form-label small">Role</label>
             <select class="form-select" name="role">
               ${['cliente', 'vendedor', 'entregador', 'funcionario', 'admin'].map(r => `<option value="${r}" ${u.role === r ? 'selected' : ''}>${r}</option>`).join('')}
+            </select>
+          </div>
+          <div class="mb-2">
+            <label class="form-label small">Estado da Conta (Suspender / Reativar)</label>
+            <select class="form-select" name="suspenso">
+              <option value="0" ${!suspended ? 'selected' : ''}>Conta Ativa (Normal)</option>
+              <option value="1" ${suspended ? 'selected' : ''}>Conta Suspensa / Bloqueada</option>
             </select>
           </div>
           <div class="mb-2">
@@ -1401,7 +1572,8 @@ async function renderUsers() {
         document.getElementById('formManageUser').onsubmit = async e => {
           e.preventDefault();
           const fd = new FormData(e.target);
-          const updates = { role: fd.get('role') };
+          const isSusp = fd.get('suspenso') === '1';
+          const updates = { role: fd.get('role'), suspenso: isSusp, ativo: !isSusp };
           const subA = fd.get('sub_action');
           if (subA === '1m' || subA === '3m') {
             const d = new Date();
@@ -1421,7 +1593,17 @@ async function renderUsers() {
             updates.loja_subscricao_ativa = false;
           }
 
-          await supabase.from('profiles').update(updates).eq('id', u.id);
+          await safeUpdate('profiles', u.id, updates, [{ role: updates.role, subscricao_ativa: updates.subscricao_ativa }]);
+          await recordRichAudit({
+            admin_id: user.id,
+            admin_nome: adminName,
+            sub_role: adminSubRole,
+            acao: 'Conta de Utilizador Gerida',
+            entidade: u.email || u.id,
+            valor_anterior: `${u.role} (${suspended ? 'suspenso' : 'ativo'})`,
+            valor_novo: `${updates.role} (${isSusp ? 'suspenso' : 'ativo'})`,
+            motivo: 'Gestão de vendedores e clientes'
+          });
           await logAdminAction('Utilizador Atualizado', `${u.email} (${updates.role})`);
           modal.hide();
           showToast('Utilizador atualizado!');
@@ -1660,11 +1842,333 @@ async function renderConvites() {
   });
 }
 
+// 13B. FEEDBACKS DE ENTREGAS (Bom / Mau com produtos envolvidos, vendedor, cliente e feedback)
+async function renderFeedbacks() {
+  const [receiptRatings, comprasRes, fretesRes, avalsRes] = await Promise.all([
+    getDeliveryReceiptAndRatingsMap([]),
+    safeQuery(
+      supabase
+        .from('compras')
+        .select('id, codigo_rastreio, cliente_id, vendedor_id, criado_em, recebido_em, avaliacao_entrega_estrelas, avaliacao_entrega_comentario, itens_compra(id, nome, quantidade, preco), cliente:cliente_id(nome, email), vendedor:vendedor_id(nome, email)')
+        .order('criado_em', { ascending: false }),
+      { data: [] }
+    ),
+    safeQuery(
+      supabase
+        .from('fretes')
+        .select('id, codigo_rastreio, compra_id, cliente_id, vendedor_id, entregador_nome, criado_em, recebido_em, avaliado_entrega_em, avaliacao_entrega_estrelas, avaliacao_entrega_comentario, cliente:cliente_id(nome, email), vendedor:vendedor_id(nome, email)')
+        .order('criado_em', { ascending: false }),
+      { data: [] }
+    ),
+    safeQuery(
+      supabase
+        .from('avaliacoes')
+        .select('*, profiles:vendedor_id(nome, email), c:cliente_id(nome, email)')
+        .order('criado_em', { ascending: false }),
+      { data: [] }
+    )
+  ]);
+
+  const comprasList = comprasRes?.data || [];
+  const fretesList = fretesRes?.data || [];
+  const avalsList = avalsRes?.data || [];
+
+  const compraById = new Map(comprasList.map(c => [String(c.id), c]));
+  const compraByCode = new Map(comprasList.filter(c => c.codigo_rastreio).map(c => [c.codigo_rastreio, c]));
+  const freteByCode = new Map(fretesList.filter(f => f.codigo_rastreio).map(f => [f.codigo_rastreio, f]));
+  const freteById = new Map(fretesList.map(f => [String(f.id), f]));
+
+  const mergedByKey = new Map();
+
+  const normalizeProducts = arr => (Array.isArray(arr) ? arr : []).map(it => ({
+    nome: it?.nome || 'Produto',
+    quantidade: Number(it?.quantidade || 1),
+    preco: Number(it?.preco || 0)
+  }));
+
+  // 1. Tracking/local delivery ratings (richest metadata)
+  Array.from(receiptRatings?.ratingMap?.values() || []).forEach(r => {
+    const frete = r.frete_id ? freteById.get(String(r.frete_id)) : freteByCode.get(r.codigo_rastreio);
+    const compra = (r.compra_id ? compraById.get(String(r.compra_id)) : null)
+      || compraByCode.get(r.codigo_rastreio)
+      || (frete?.compra_id ? compraById.get(String(frete.compra_id)) : null);
+
+    const produtos = normalizeProducts(r.produtos?.length ? r.produtos : (compra?.itens_compra || []));
+    const cls = r.classificacao === 'mau' || (r.classificacao !== 'bom' && Number(r.estrelas || 5) <= 2) ? 'mau' : 'bom';
+    const key = r.codigo_rastreio || `event-${r.compra_id || r.frete_id || Math.random()}`;
+    mergedByKey.set(key, {
+      key,
+      codigo_rastreio: r.codigo_rastreio || compra?.codigo_rastreio || frete?.codigo_rastreio || '—',
+      classificacao: cls,
+      estrelas: Number(r.estrelas || (cls === 'mau' ? 1 : 5)),
+      comentario: r.comentario || '',
+      produtos,
+      cliente_nome: r.cliente_nome || compra?.cliente?.nome || frete?.cliente?.nome || 'Cliente',
+      cliente_email: compra?.cliente?.email || frete?.cliente?.email || '',
+      vendedor_nome: r.vendedor_nome || compra?.vendedor?.nome || compra?.vendedor?.email || frete?.vendedor?.nome || frete?.vendedor?.email || '—',
+      entregador_nome: r.entregador_nome || frete?.entregador_nome || '',
+      criado_em: r.criado_em || frete?.avaliado_entrega_em || compra?.recebido_em || compra?.criado_em || ''
+    });
+  });
+
+  // 2. Database fallback on compras / fretes columns
+  comprasList.filter(c => c.avaliacao_entrega_estrelas).forEach(c => {
+    const key = c.codigo_rastreio || `CMP-${c.id}`;
+    if (mergedByKey.has(key)) return;
+    const cls = c.avaliacao_entrega_classificacao === 'mau' || Number(c.avaliacao_entrega_estrelas) <= 2 ? 'mau' : 'bom';
+    mergedByKey.set(key, {
+      key,
+      codigo_rastreio: key,
+      classificacao: cls,
+      estrelas: Number(c.avaliacao_entrega_estrelas || 5),
+      comentario: c.avaliacao_entrega_comentario || '',
+      produtos: normalizeProducts(c.itens_compra || []),
+      cliente_nome: c.cliente?.nome || c.cliente?.email || 'Cliente',
+      cliente_email: c.cliente?.email || '',
+      vendedor_nome: c.vendedor?.nome || c.vendedor?.email || '—',
+      entregador_nome: '',
+      criado_em: c.recebido_em || c.criado_em || ''
+    });
+  });
+
+  fretesList.filter(f => f.avaliacao_entrega_estrelas).forEach(f => {
+    const key = f.codigo_rastreio || `FRT-${f.id}`;
+    if (mergedByKey.has(key)) return;
+    const compra = f.compra_id ? compraById.get(String(f.compra_id)) : null;
+    const cls = f.avaliacao_entrega_classificacao === 'mau' || Number(f.avaliacao_entrega_estrelas) <= 2 ? 'mau' : 'bom';
+    mergedByKey.set(key, {
+      key,
+      codigo_rastreio: key,
+      classificacao: cls,
+      estrelas: Number(f.avaliacao_entrega_estrelas || 5),
+      comentario: f.avaliacao_entrega_comentario || '',
+      produtos: normalizeProducts(compra?.itens_compra || []),
+      cliente_nome: f.cliente?.nome || compra?.cliente?.nome || 'Cliente',
+      cliente_email: f.cliente?.email || compra?.cliente?.email || '',
+      vendedor_nome: compra?.vendedor?.nome || compra?.vendedor?.email || f.vendedor?.nome || f.vendedor?.email || '—',
+      entregador_nome: f.entregador_nome || '',
+      criado_em: f.avaliado_entrega_em || f.recebido_em || f.criado_em || ''
+    });
+  });
+
+  // 3. Also check avaliacoes rows tagged as entrega
+  avalsList.forEach(a => {
+    const commentStr = String(a.comentario || '');
+    const match = commentStr.match(/^\[(BOM|MAU)\s*·\s*Entrega\s+([^\]]+)\]\s*(.*)$/i);
+    const isDeliveryRow = a.tipo === 'entrega' || Boolean(match);
+    if (!isDeliveryRow) return;
+    const code = match ? match[2].trim() : (`AV-${a.id}`);
+    if (mergedByKey.has(code)) return;
+    const compra = (a.compra_id ? compraById.get(String(a.compra_id)) : null) || compraByCode.get(code);
+    const cls = a.classificacao === 'mau' || (match && match[1].toUpperCase() === 'MAU') || Number(a.estrelas || 5) <= 2 ? 'mau' : 'bom';
+    mergedByKey.set(code, {
+      key: code,
+      codigo_rastreio: code,
+      classificacao: cls,
+      estrelas: Number(a.estrelas || (cls === 'mau' ? 1 : 5)),
+      comentario: match ? match[3].trim() : commentStr,
+      produtos: normalizeProducts(a.produtos_envolvidos?.length ? a.produtos_envolvidos : (compra?.itens_compra || [])),
+      cliente_nome: a.c?.nome || a.c?.email || compra?.cliente?.nome || 'Cliente',
+      cliente_email: a.c?.email || '',
+      vendedor_nome: a.profiles?.nome || a.profiles?.email || compra?.vendedor?.nome || '—',
+      entregador_nome: '',
+      criado_em: a.criado_em || ''
+    });
+  });
+
+  const feedbacks = Array.from(mergedByKey.values()).sort(
+    (a, b) => new Date(b.criado_em || 0) - new Date(a.criado_em || 0)
+  );
+  const totalBom = feedbacks.filter(f => f.classificacao === 'bom').length;
+  const totalMau = feedbacks.filter(f => f.classificacao === 'mau').length;
+
+  const fbBadge = document.getElementById('feedbacksMauBadge');
+  if (fbBadge) fbBadge.textContent = totalMau > 0 ? String(totalMau) : '';
+
+  let activeFilter = 'todos';
+  let searchTerm = '';
+
+  const renderFeedbackList = () => {
+    const q = searchTerm.trim().toLowerCase();
+    const visible = feedbacks.filter(f => {
+      if (activeFilter !== 'todos' && f.classificacao !== activeFilter) return false;
+      if (!q) return true;
+      const prodNames = f.produtos.map(p => p.nome).join(' ').toLowerCase();
+      return (
+        String(f.codigo_rastreio || '').toLowerCase().includes(q)
+        || String(f.cliente_nome || '').toLowerCase().includes(q)
+        || String(f.vendedor_nome || '').toLowerCase().includes(q)
+        || String(f.entregador_nome || '').toLowerCase().includes(q)
+        || String(f.comentario || '').toLowerCase().includes(q)
+        || prodNames.includes(q)
+      );
+    });
+
+    const listEl = document.getElementById('feedbacksListContainer');
+    if (!listEl) return;
+    if (!visible.length) {
+      listEl.innerHTML = `<div class="admin-surface p-4 text-center text-secondary">Nenhum feedback encontrado para este filtro.</div>`;
+      return;
+    }
+
+    listEl.innerHTML = visible.map(f => {
+      const isMau = f.classificacao === 'mau';
+      return `
+        <div class="admin-surface p-3 mb-3 border ${isMau ? 'border-danger border-opacity-50' : 'border-success border-opacity-25'}">
+          <div class="d-flex justify-content-between align-items-start flex-wrap gap-2 mb-2">
+            <div class="d-flex align-items-center flex-wrap gap-2">
+              <span class="status-label ${isMau ? 'danger' : 'success'}">
+                <i class="bi ${isMau ? 'bi-hand-thumbs-down-fill' : 'bi-hand-thumbs-up-fill'}"></i>
+                ${isMau ? 'Mau — Problema reportado' : 'Bom'}
+              </span>
+              <span class="text-warning fw-bold">${'★'.repeat(f.estrelas || 5)}</span>
+              <span class="small text-secondary tabular-nums">(${f.estrelas || 5}/5)</span>
+              <span class="badge bg-dark border border-secondary text-light tabular-nums">${escapeHtml(f.codigo_rastreio)}</span>
+            </div>
+            <span class="small text-secondary tabular-nums">${formatDate(f.criado_em)}</span>
+          </div>
+
+          <div class="row g-3 mb-2">
+            <div class="col-md-4">
+              <div class="small text-secondary">Cliente</div>
+              <div class="fw-semibold">${escapeHtml(f.cliente_nome || 'Cliente')}</div>
+              ${f.cliente_email ? `<div class="small text-secondary">${escapeHtml(f.cliente_email)}</div>` : ''}
+            </div>
+            <div class="col-md-4">
+              <div class="small text-secondary">Vendedor</div>
+              <div class="fw-semibold">${escapeHtml(f.vendedor_nome || '—')}</div>
+              ${f.entregador_nome ? `<div class="small text-secondary">Entregador: ${escapeHtml(f.entregador_nome)}</div>` : ''}
+            </div>
+            <div class="col-md-4">
+              <div class="small text-secondary">Produtos envolvidos (${f.produtos.length})</div>
+              ${f.produtos.length
+                ? `<ul class="mb-0 ps-3 small">${f.produtos.map(p => `<li><strong>${escapeHtml(p.nome)}</strong> <span class="text-secondary tabular-nums">(${p.quantidade}×${p.preco ? ` · ${formatMoney(p.preco)}` : ''})</span></li>`).join('')}</ul>`
+                : '<div class="small text-secondary">Entrega avulsa / frete direto</div>'}
+            </div>
+          </div>
+
+          <div class="p-2 px-3 rounded-3 mt-2 ${isMau ? 'bg-danger bg-opacity-10 border border-danger border-opacity-25' : 'bg-white bg-opacity-10'}">
+            <div class="small text-secondary mb-1">${isMau ? 'Descrição do problema apresentado pelo cliente:' : 'Feedback do cliente:'}</div>
+            <div class="small">${escapeHtml(f.comentario || (isMau ? 'Sem descrição detalhada.' : 'Entrega avaliada como boa sem comentário adicional.'))}</div>
+          </div>
+
+          <div class="d-flex justify-content-end gap-2 mt-2">
+            ${f.codigo_rastreio && f.codigo_rastreio !== '—' && !f.codigo_rastreio.startsWith('AV-')
+              ? `<a href="rastreio.html?codigo=${encodeURIComponent(f.codigo_rastreio)}" target="_blank" rel="noopener noreferrer" class="btn btn-sm btn-outline-light"><i class="bi bi-geo-alt me-1"></i>Ver Rastreio</a>`
+              : ''}
+            ${isMau ? `<button type="button" class="btn btn-sm btn-outline-warning btnGoReembolsosFb"><i class="bi bi-arrow-counterclockwise me-1"></i>Reembolsos</button>` : ''}
+          </div>
+        </div>`;
+    }).join('');
+
+    listEl.querySelectorAll('.btnGoReembolsosFb').forEach(btn => {
+      btn.onclick = () => {
+        const navBtn = document.querySelector('#tabs .admin-nav-btn[data-t="fin_reembolsos"]');
+        if (navBtn) navBtn.click();
+      };
+    });
+  };
+
+  document.getElementById('conteudo').innerHTML = `
+    <div class="d-flex justify-content-between align-items-center flex-wrap gap-2 mb-3">
+      <div>
+        <h4 class="mb-0">Feedbacks das Entregas</h4>
+        <small class="text-secondary">Avaliações dos clientes após confirmação de recebimento (Bom / Mau com relato de problemas).</small>
+      </div>
+    </div>
+
+    <div class="row g-3 mb-3">
+      <div class="col-md-4">
+        <div class="admin-surface p-3">
+          <div class="small text-secondary">Total de Feedbacks</div>
+          <div class="fs-4 fw-bold tabular-nums">${feedbacks.length}</div>
+        </div>
+      </div>
+      <div class="col-md-4">
+        <div class="admin-surface p-3 border border-success border-opacity-25">
+          <div class="small text-success">Entregas Bom</div>
+          <div class="fs-4 fw-bold tabular-nums text-success">${totalBom}</div>
+        </div>
+      </div>
+      <div class="col-md-4">
+        <div class="admin-surface p-3 border border-danger border-opacity-50">
+          <div class="small text-danger">Problemas Reportados (Mau)</div>
+          <div class="fs-4 fw-bold tabular-nums text-danger">${totalMau}</div>
+        </div>
+      </div>
+    </div>
+
+    <div class="admin-surface p-3 mb-3 d-flex justify-content-between align-items-center flex-wrap gap-2">
+      <div class="btn-group btn-group-sm" role="group">
+        <button type="button" class="btn btn-light fbFilterBtn" data-f="todos">Todos (${feedbacks.length})</button>
+        <button type="button" class="btn btn-outline-danger fbFilterBtn" data-f="mau">Mau / Problemas (${totalMau})</button>
+        <button type="button" class="btn btn-outline-success fbFilterBtn" data-f="bom">Bom (${totalBom})</button>
+      </div>
+      <input type="search" id="fbSearchInput" class="form-control form-control-sm" style="max-width:300px;" placeholder="Pesquisar produto, vendedor, cliente ou código...">
+    </div>
+
+    <div id="feedbacksListContainer"></div>`;
+
+  document.querySelectorAll('.fbFilterBtn').forEach(btn => {
+    btn.onclick = () => {
+      activeFilter = btn.dataset.f || 'todos';
+      document.querySelectorAll('.fbFilterBtn').forEach(b => {
+        const f = b.dataset.f;
+        if (f === 'todos') b.className = `btn btn-sm ${activeFilter === 'todos' ? 'btn-light' : 'btn-outline-light'} fbFilterBtn`;
+        if (f === 'mau') b.className = `btn btn-sm ${activeFilter === 'mau' ? 'btn-danger' : 'btn-outline-danger'} fbFilterBtn`;
+        if (f === 'bom') b.className = `btn btn-sm ${activeFilter === 'bom' ? 'btn-success' : 'btn-outline-success'} fbFilterBtn`;
+      });
+      renderFeedbackList();
+    };
+  });
+
+  const searchInput = document.getElementById('fbSearchInput');
+  if (searchInput) {
+    searchInput.oninput = () => {
+      searchTerm = searchInput.value || '';
+      renderFeedbackList();
+    };
+  }
+
+  renderFeedbackList();
+}
+
 // 14. AVALIAÇÕES
 async function renderAvals() {
-  const { data = [] } = await supabase.from('avaliacoes').select('*, profiles:vendedor_id(nome), c:cliente_id(nome)').order('criado_em', { ascending: false });
+  const [{ data = [] }, receiptRatings] = await Promise.all([
+    supabase.from('avaliacoes').select('*, profiles:vendedor_id(nome), c:cliente_id(nome)').order('criado_em', { ascending: false }),
+    getDeliveryReceiptAndRatingsMap([])
+  ]);
+  const deliveryRatings = Array.from(receiptRatings.ratingMap.values()).sort(
+    (a, b) => new Date(b.criado_em || 0) - new Date(a.criado_em || 0)
+  );
+
   document.getElementById('conteudo').innerHTML = `
-    <h4 class="mb-3">Avaliações (${data?.length || 0})</h4>
+    <div class="d-flex justify-content-between align-items-center flex-wrap gap-2 mb-3">
+      <h4 class="mb-0">Avaliações (${(data?.length || 0) + deliveryRatings.length})</h4>
+      <button type="button" class="btn btn-sm btn-outline-light" id="btnOpenFeedbacksFromAvals">
+        <i class="bi bi-chat-left-dots me-1"></i>Ver Secção Feedbacks Completa
+      </button>
+    </div>
+    ${deliveryRatings.length ? `
+      <h6 class="text-secondary mb-2">Avaliações de Entregas (${deliveryRatings.length})</h6>
+      <div class="mb-4">
+        ${deliveryRatings.map(r => {
+          const isMau = r.classificacao === 'mau';
+          return `
+          <div class="admin-surface p-3 mb-2 d-flex justify-content-between align-items-center gap-3 flex-wrap">
+            <div>
+              <span class="badge ${isMau ? 'bg-danger' : 'bg-success'} me-1">${isMau ? 'MAU' : 'BOM'}</span>
+              <span class="badge bg-info text-dark me-1">Entrega ${escapeHtml(r.codigo_rastreio)}</span>
+              <strong>${escapeHtml(r.cliente_nome || 'Cliente')}</strong> → ${escapeHtml(r.vendedor_nome || r.entregador_nome || 'Entregador')}
+              <span class="text-warning ms-2">${'★'.repeat(r.estrelas || 5)}</span>
+              <p class="mb-0 small text-secondary">${escapeHtml(r.comentario || 'Sem comentário.')}</p>
+            </div>
+            <span class="small text-secondary tabular-nums">${formatDate(r.criado_em)}</span>
+          </div>`;
+        }).join('')}
+      </div>` : ''}
+    <h6 class="text-secondary mb-2">Avaliações de Serviços &amp; Vendedores (${data?.length || 0})</h6>
     ${(data || []).map(a => `
       <div class="admin-surface p-3 mb-2 d-flex justify-content-between align-items-center gap-3">
         <div>
@@ -1674,6 +2178,14 @@ async function renderAvals() {
         </div>
         <button class="btn btn-sm btn-outline-danger btnDelAvaliacao" data-id="${a.id}">Eliminar</button>
       </div>`).join('') || '<p class="text-secondary">Sem avaliações.</p>'}`;
+
+  const goFbBtn = document.getElementById('btnOpenFeedbacksFromAvals');
+  if (goFbBtn) {
+    goFbBtn.onclick = () => {
+      const navBtn = document.querySelector('#tabs .admin-nav-btn[data-t="feedbacks"]');
+      if (navBtn) navBtn.click();
+    };
+  }
 
   document.querySelectorAll('.btnDelAvaliacao').forEach(b => b.onclick = async () => {
     await supabase.from('avaliacoes').delete().eq('id', b.dataset.id);
@@ -1828,11 +2340,13 @@ async function renderNotificacoes() {
   }
 }
 
-// 18. FUNCIONÁRIOS (Criar funcionário + Promover utilizador + Gerir equipa)
+// 18. EQUIPA & COLABORADORES (Criar, promover, metas, tarefas, despesas e acordos)
 async function renderFuncionarios() {
-  const [{ data: allProfiles = [] }, staffMap] = await Promise.all([
+  const [{ data: allProfiles = [] }, staffMap, metaMap, expenses] = await Promise.all([
     safeQuery(supabase.from('profiles').select('*').order('criado_em', { ascending: false }), { data: [] }),
-    getStaffDirectoryMap()
+    getStaffDirectoryMap(),
+    listStaffEnterpriseMeta(),
+    listExpenses()
   ]);
 
   const staffList = (allProfiles || []).filter(p => {
@@ -1845,8 +2359,8 @@ async function renderFuncionarios() {
   document.getElementById('conteudo').innerHTML = `
     <div class="d-flex justify-content-between align-items-center flex-wrap gap-2 mb-4">
       <div>
-        <h4 class="mb-1">Gestão de Funcionários (${staffList.length})</h4>
-        <p class="text-secondary small mb-0">Crie contas para funcionários acederem ao painel auxiliar. Criações e eliminações feitas por eles requerem sua aprovação.</p>
+        <h4 class="mb-1">Equipa &amp; Colaboradores (${staffList.length})</h4>
+        <p class="text-secondary small mb-0">Cargos, departamentos, responsabilidades, metas, tarefas, despesas em nome da empresa e acordos formais.</p>
       </div>
       <a href="funcionario.html" target="_blank" class="btn btn-sm btn-outline-info"><i class="bi bi-box-arrow-up-right me-1"></i>Abrir Painel Funcionário</a>
     </div>
@@ -1869,7 +2383,7 @@ async function renderFuncionarios() {
             </div>
             <div class="row g-2 mb-3">
               <div class="col-md-6">
-                <input class="form-control" name="cargo" placeholder="Cargo (ex: Operador, Suporte)" value="Operador">
+                <input class="form-control" name="cargo" placeholder="Cargo (ex: Operador, Entregador, Suporte)" value="Operador">
               </div>
               <div class="col-md-6">
                 <input type="password" class="form-control" name="senha" placeholder="Senha inicial (mín. 6)" minlength="6" required>
@@ -1883,7 +2397,7 @@ async function renderFuncionarios() {
       <div class="col-lg-6">
         <div class="admin-surface p-4 h-100">
           <h6 class="mb-3"><i class="bi bi-person-check text-info me-2"></i>Promover Utilizador Existente</h6>
-          <p class="small text-secondary">Transforme uma conta já registada em funcionário sem precisar de criar novo email.</p>
+          <p class="small text-secondary">Transforme uma conta já registada em colaborador da equipa sem precisar de criar novo email.</p>
           <form id="formPromoteStaff">
             <div class="mb-2">
               <select class="form-select" name="user_id" required>
@@ -1892,7 +2406,7 @@ async function renderFuncionarios() {
               </select>
             </div>
             <div class="mb-3">
-              <input class="form-control" name="cargo" placeholder="Cargo (ex: Monitor de Fretes)" value="Operador">
+              <input class="form-control" name="cargo" placeholder="Cargo (ex: Monitor de Fretes, Entregador)" value="Operador">
             </div>
             <button type="submit" class="btn btn-outline-info w-100">Promover a Funcionário</button>
           </form>
@@ -1901,30 +2415,77 @@ async function renderFuncionarios() {
     </div>
 
     <div class="admin-surface p-3">
-      <h6 class="mb-3">Equipa de Funcionários</h6>
+      <h6 class="mb-3">Colaboradores, Metas &amp; Acordos</h6>
       <div class="table-responsive">
         <table class="table table-admin table-striped align-middle mb-0">
-          <thead><tr><th>Funcionário</th><th>Telefone</th><th>Cargo</th><th>Estado</th><th class="text-end">Ações</th></tr></thead>
+          <thead><tr><th>Colaborador</th><th>Cargo / Departamento</th><th>Meta &amp; Tarefas</th><th>Despesas Registadas</th><th>Estado</th><th class="text-end">Ações</th></tr></thead>
           <tbody>
             ${staffList.length ? staffList.map(s => {
               const marker = staffMap.get(String(s.id));
-              const cargo = s.cargo || marker?.cargo || 'Operador';
+              const meta = metaMap.get(String(s.id)) || {};
+              const cargo = meta.cargo || s.cargo || marker?.cargo || 'Operador';
+              const depto = meta.departamento || 'Operações';
               const ativo = s.ativo !== false && marker?.ativo !== false;
+              const staffExpTotal = (expenses || []).filter(e => String(e.responsavel_id) === String(s.id)).reduce((sum, e) => sum + Number(e.valor || 0), 0);
               return `
                 <tr>
-                  <td><strong>${escapeHtml(s.nome || '—')}</strong><br><small class="text-secondary">${escapeHtml(s.email || '—')}</small></td>
-                  <td class="tabular-nums">${escapeHtml(s.numero || '—')}</td>
-                  <td>${escapeHtml(cargo)}</td>
+                  <td><strong>${escapeHtml(s.nome || '—')}</strong><br><small class="text-secondary">${escapeHtml(s.email || '—')} · ${escapeHtml(s.numero || '')}</small></td>
+                  <td class="small"><strong>${escapeHtml(cargo)}</strong><br><span class="text-secondary">${escapeHtml(depto)}</span></td>
+                  <td class="small">
+                    ${meta.meta_descricao ? `<div>${escapeHtml(meta.meta_descricao)}</div>` : '<span class="text-secondary">Sem meta definida</span>'}
+                    ${meta.tarefas ? `<div class="text-info">${escapeHtml(meta.tarefas)}</div>` : ''}
+                  </td>
+                  <td class="tabular-nums small">${formatMoney(staffExpTotal)}</td>
                   <td><span class="status-label ${ativo ? 'success' : 'neutral'}">${ativo ? 'Ativo' : 'Inativo'}</span></td>
                   <td class="text-end">
-                    <button class="btn btn-sm btn-outline-warning btnRevokeStaff" data-id="${s.id}" data-nome="${escapeHtml(s.nome || s.email || '')}">Remover Cargo</button>
+                    <button class="btn btn-sm btn-outline-info btnStaffMeta" data-id="${s.id}" data-nome="${escapeHtml(s.nome || s.email || '')}">Metas &amp; Acordo</button>
+                    <button class="btn btn-sm btn-outline-warning btnRevokeStaff" data-id="${s.id}" data-nome="${escapeHtml(s.nome || s.email || '')}">Remover</button>
                   </td>
                 </tr>`;
-            }).join('') : '<tr><td colspan="5" class="text-secondary text-center py-3">Nenhum funcionário criado ainda.</td></tr>'}
+            }).join('') : '<tr><td colspan="6" class="text-secondary text-center py-3">Nenhum colaborador criado ainda.</td></tr>'}
           </tbody>
         </table>
       </div>
     </div>`;
+
+  document.querySelectorAll('.btnStaffMeta').forEach(b => b.onclick = () => {
+    const sid = b.dataset.id;
+    const meta = metaMap.get(String(sid)) || {};
+    openModal(`Gerir Colaborador — ${b.dataset.nome}`, `
+      <form id="formStaffMeta">
+        <div class="row g-2 mb-2">
+          <div class="col-md-6"><label class="form-label small">Cargo</label><input class="form-control" name="cargo" value="${escapeHtml(meta.cargo || 'Operador')}"></div>
+          <div class="col-md-6"><label class="form-label small">Departamento</label><input class="form-control" name="departamento" value="${escapeHtml(meta.departamento || 'Operações')}"></div>
+        </div>
+        <div class="mb-2"><label class="form-label small">Responsabilidades</label><textarea class="form-control" name="responsabilidades" rows="2">${escapeHtml(meta.responsabilidades || '')}</textarea></div>
+        <div class="row g-2 mb-2">
+          <div class="col-md-8"><label class="form-label small">Meta Individual (Comercial / Operacional / Marketing)</label><input class="form-control" name="meta_descricao" value="${escapeHtml(meta.meta_descricao || '')}" placeholder="Ex: 30 entregas / mês"></div>
+          <div class="col-md-4"><label class="form-label small">Valor Meta</label><input type="number" class="form-control" name="meta_valor" value="${Number(meta.meta_valor || 0)}"></div>
+        </div>
+        <div class="mb-2"><label class="form-label small">Tarefas Atribuídas</label><input class="form-control" name="tarefas" value="${escapeHtml(meta.tarefas || '')}"></div>
+        <div class="mb-2"><label class="form-label small">Avaliação de Desempenho</label><input class="form-control" name="desempenho_nota" value="${escapeHtml(meta.desempenho_nota || '')}" placeholder="Ex: Excelente pontualidade"></div>
+        <div class="mb-3"><label class="form-label small">Acordo Formal (Participação / Remuneração Futura / Condições)</label><textarea class="form-control" name="acordo_texto" rows="2">${escapeHtml(meta.acordo_texto || '')}</textarea></div>
+        <button class="btn btn-primary w-100" type="submit">Guardar Ficha de Colaborador</button>
+      </form>`, modal => {
+      document.getElementById('formStaffMeta').onsubmit = async e => {
+        e.preventDefault();
+        const fd = new FormData(e.target);
+        await saveStaffEnterpriseMeta(sid, {
+          cargo: fd.get('cargo'),
+          departamento: fd.get('departamento'),
+          responsabilidades: fd.get('responsabilidades'),
+          meta_descricao: fd.get('meta_descricao'),
+          meta_valor: Number(fd.get('meta_valor')),
+          tarefas: fd.get('tarefas'),
+          desempenho_nota: fd.get('desempenho_nota'),
+          acordo_texto: fd.get('acordo_texto')
+        }, user);
+        modal.hide();
+        showToast('Ficha de colaborador guardada!', 'success');
+        renderFuncionarios();
+      };
+    });
+  });
 
   document.getElementById('formCreateStaff').onsubmit = async e => {
     e.preventDefault();
@@ -1955,7 +2516,6 @@ async function renderFuncionarios() {
     }
 
     const newUid = signUpData.user.id;
-    // Try setting role='funcionario' in profiles (fall back gracefully if check constraint exists)
     const { error: profErr } = await supabase.from('profiles').upsert({
       id: newUid,
       nome,
@@ -2021,7 +2581,7 @@ async function initAdmin() {
   }
   user = session.user;
 
-  const { data: perfil } = await supabase.from('profiles').select('role,nome').eq('id', user.id).maybeSingle();
+  const { data: perfil } = await supabase.from('profiles').select('role,nome,sub_role_admin').eq('id', user.id).maybeSingle();
   if (!perfil || perfil.role !== 'admin') {
     const conteudo = document.getElementById('conteudo');
     if (conteudo) {
@@ -2037,6 +2597,16 @@ async function initAdmin() {
     setTimeout(() => { location.replace('index.html'); }, 1200);
     return;
   }
+
+  adminName = perfil.nome || user.email || 'Admin';
+  const subRoleMap = await getAdminSubRolesMap();
+  adminSubRole = perfil.sub_role_admin || subRoleMap.get(String(user.id)) || 'superadmin';
+
+  document.querySelectorAll('#tabs .admin-nav-btn').forEach(btn => {
+    if (!canAccessAdminTab(adminSubRole, btn.dataset.t)) {
+      btn.classList.add('d-none');
+    }
+  });
 
   const btnSair = document.getElementById('sair');
   if (btnSair) {

@@ -13,6 +13,9 @@ import {
   getSystemConfig,
   openAdminWhatsApp
 } from './supabase.js';
+import { trackSiteVisit } from './financas.js';
+
+trackSiteVisit();
 
 let user = null;
 let vendedorAtual = null;
@@ -60,7 +63,6 @@ window.addEventListener('scroll', () => {
 
 renderNav();
 renderTypeFilters();
-loadStoresShowcase();
 
 function renderNav() {
   const el = document.getElementById('navAuth');
@@ -117,48 +119,6 @@ function renderTypeFilters() {
       loadNextPage();
     };
   });
-}
-
-async function loadStoresShowcase() {
-  const wrap = document.getElementById('lojasShowcase');
-  if (!wrap) return;
-  try {
-    const { data: lojas } = await supabase
-      .from('lojas')
-      .select('id, nome, tipo, descricao, cor_tema, endereco, status, profiles:vendedor_id(nome)')
-      .eq('status', 'aprovada')
-      .order('criado_em', { ascending: false })
-      .limit(6);
-
-    if (!lojas || !lojas.length) {
-      wrap.innerHTML = '<div class="col-12"><div class="small text-muted">Ainda não existem lojas aprovadas em destaque.</div></div>';
-      return;
-    }
-
-    wrap.innerHTML = lojas.map((loja, i) => {
-      const initial = (loja.nome || 'L').trim().charAt(0).toUpperCase();
-      const color = loja.cor_tema || '#0f766e';
-      return `
-        <div class="col-md-6 col-lg-4 reveal-card" style="animation-delay:${i * 55}ms">
-          <a href="loja.html?loja=${loja.id}" class="store-showcase-card">
-            <div class="store-monogram" style="background:${escapeHtml(color)};width:50px;height:50px;font-size:1.2rem;border-radius:12px;">
-              ${escapeHtml(initial)}
-            </div>
-            <div class="flex-grow-1 min-w-0">
-              <div class="fw-bold text-truncate">${escapeHtml(loja.nome)}</div>
-              <div class="meta-line">
-                <span>${escapeHtml(loja.tipo || 'Loja')}</span>
-                <span class="meta-sep">·</span>
-                <span class="text-truncate">${escapeHtml(loja.endereco || loja.profiles?.nome || 'Moçambique')}</span>
-              </div>
-            </div>
-            <i class="bi bi-arrow-right text-muted"></i>
-          </a>
-        </div>`;
-    }).join('');
-  } catch (err) {
-    console.warn('Erro ao carregar lojas em destaque:', err);
-  }
 }
 
 function setLoadingState(loading) {

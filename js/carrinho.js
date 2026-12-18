@@ -14,12 +14,15 @@ import {
   openAdminWhatsApp,
   getUserLocation,
   BENFICA_ORIGIN,
-  MAPUTO_CENTER
+  MAPUTO_CENTER,
+  resolveCartTieredFees
 } from './supabase.js';
 import { MOZ_ZONES, createRoutePickerMap } from './frete.js';
+import { getFinanceSettings, resolveEffectiveRates, saveOrderRateSnapshot } from './financas.js';
 
 const CART_KEY = 'dumbanengue_cart_v1';
 let systemConfig = await getSystemConfig();
+let financeSettings = await getFinanceSettings();
 let includeFreight = true;
 let pickerInstance = null;
 let currentQuote = { distancia_km: 0, tempo_estimado_min: 0, valor_frete: 75 };
@@ -34,30 +37,58 @@ function saveCart(cart) {
 
 function updateSummary() {
   const items = getCart();
-  const taxaRate = Number(systemConfig.taxa_plataforma_percent ?? 10) / 100;
+  const baseBuyerPct = Number(financeSettings?.taxa_comprador_percent ?? systemConfig.taxa_plataforma_percent ?? 10);
   const subtotal = items.reduce((sum, item) => sum + Number(item.preco || 0) * Number(item.quantidade || 1), 0);
-  const taxa = subtotal * taxaRate;
-  const freteVal = items.length && includeFreight ? Number(currentQuote.valor_frete || 0) : 0;
+  const rawFrete = items.length && includeFreight ? Number(currentQuote.valor_frete || 0) : 0;
+  const tiered = resolveCartTieredFees(subtotal, baseBuyerPct, rawFrete);
+  const taxa = tiered.buyerFee;
+  const freteVal = tiered.effectiveFreight;
   const total = subtotal + taxa + freteVal;
 
   document.getElementById('subtotal').textContent = formatMoney(subtotal);
-  document.getElementById('taxaLabel').textContent = `Taxa da plataforma (${Number(systemConfig.taxa_plataforma_percent ?? 10)}%)`;
+  document.getElementById('taxaLabel').textContent = tiered.freeFreight
+    ? 'Taxa da plataforma (0% — Isento > 15.000 mzn)'
+    : subtotal > 4500
+      ? `Taxa da plataforma (${tiered.buyerFeePercent}% — > 4.500 mzn)`
+      : `Taxa da plataforma (${tiered.buyerFeePercent}%)`;
   document.getElementById('taxa').textContent = formatMoney(taxa);
-  document.getElementById('freteSummaryLabel').textContent = includeFreight && items.length
-    ? `Frete (${currentQuote.distancia_km} km · ~${currentQuote.tempo_estimado_min} min)`
-    : 'Frete (desativado)';
+  document.getElementById('freteSummaryLabel').textContent = !includeFreight || !items.length
+    ? 'Frete (desativado)'
+    : tiered.freeFreight
+      ? 'Frete Grátis (acima de 15.000 mzn)'
+      : `Frete (${currentQuote.distancia_km} km · ~${currentQuote.tempo_estimado_min} min)`;
   document.getElementById('freteTotal').textContent = formatMoney(freteVal);
   document.getElementById('total').textContent = formatMoney(total);
+
+  const hintEl = document.getElementById('freightTrackingHint');
+  if (hintEl) {
+    hintEl.innerHTML = includeFreight
+      ? '<i class="bi bi-truck text-primary me-1"></i>Frete ativo: o pedido poderá ser acompanhado no rastreio.'
+      : '<i class="bi bi-slash-circle text-warning me-1"></i>Sem frete selecionado: carrinhos sem frete <strong>não podem ser rastreados</strong>.';
+  }
+  const btn = document.getElementById('btnFinalizarCompra');
+  if (btn && !btn.disabled) {
+    btn.innerHTML = includeFreight
+      ? '<i class="bi bi-check2-circle me-1"></i>Finalizar Pedido &amp; Gerar Rastreio'
+      : '<i class="bi bi-check2-circle me-1"></i>Finalizar Pedido (Sem Rastreio)';
+  }
+
+  renderFreightInfo();
 }
 
 function renderFreightInfo() {
+  const items = getCart();
+  const subtotal = items.reduce((sum, item) => sum + Number(item.preco || 0) * Number(item.quantidade || 1), 0);
+  const isFreeFreight = subtotal > 15000;
   const metaEl = document.getElementById('checkoutFreteMeta');
   const priceEl = document.getElementById('checkoutFretePrice');
   if (metaEl) {
-    metaEl.textContent = `${currentQuote.distancia_km} km · ~${currentQuote.tempo_estimado_min} min · 15 mzn/km (mín. 75 mzn)`;
+    metaEl.textContent = isFreeFreight
+      ? `${currentQuote.distancia_km} km · ~${currentQuote.tempo_estimado_min} min · Frete grátis (> 15.000 mzn)`
+      : `${currentQuote.distancia_km} km · ~${currentQuote.tempo_estimado_min} min · 15 mzn/km (mín. 75 mzn)`;
   }
   if (priceEl) {
-    priceEl.textContent = formatMoney(currentQuote.valor_frete);
+    priceEl.textContent = isFreeFreight ? 'Grátis (0 mzn)' : formatMoney(currentQuote.valor_frete);
   }
 }
 
@@ -210,7 +241,6 @@ async function finalizarCompra() {
     grouped.get(key).push(item);
   });
 
-  const taxaRate = Number(systemConfig.taxa_plataforma_percent ?? 10) / 100;
   const autoApprove = Boolean(systemConfig.auto_aprovar_pedidos);
   const initialStatus = autoApprove ? 'aprovado' : 'pendente';
   const mapState = pickerInstance ? pickerInstance.getState() : {
@@ -219,15 +249,23 @@ async function finalizarCompra() {
   };
   const deliveryAddr = document.getElementById('entregaEndereco').value.trim() || mapState.destino.endereco;
 
+  const cartSubtotal = items.reduce((s, i) => s + Number(i.preco || 0) * Number(i.quantidade || 1), 0);
   const createdCodes = [];
   let sellerGroupIndex = 0;
 
   for (const [sellerKey, sellerItems] of grouped.entries()) {
     const vendedorId = sellerKey === 'sem-vendedor' ? null : sellerKey;
     const subtotal = sellerItems.reduce((s, i) => s + Number(i.preco || 0) * Number(i.quantidade || 1), 0);
-    const taxa = subtotal * taxaRate;
-    const freteValorGrupo = includeFreight && sellerGroupIndex === 0 ? Number(currentQuote.valor_frete || 0) : 0;
-    const totalGrupo = subtotal + taxa + freteValorGrupo;
+    const effRates = resolveEffectiveRates(financeSettings, { vendedorId, subtotal: cartSubtotal });
+    const buyerFeePercent = effRates.buyerFeePercent;
+    const sellerCommPercent = effRates.sellerCommPercent;
+    const taxa = Number((subtotal * (buyerFeePercent / 100)).toFixed(2));
+    // Seller commission applies strictly to this seller's product subtotal (excluding freight & buyer fee)
+    const comissaoVendedorValor = Number((subtotal * (sellerCommPercent / 100)).toFixed(2));
+    const freteValorGrupo = (includeFreight && sellerGroupIndex === 0 && !effRates.freeFreight)
+      ? Number(currentQuote.valor_frete || 0)
+      : 0;
+    const totalGrupo = Number((subtotal + taxa + freteValorGrupo).toFixed(2));
     const codigoPedido = generateTrackingCode('DMB');
 
     const primaryCompra = {
@@ -240,11 +278,16 @@ async function finalizarCompra() {
       codigo_rastreio: codigoPedido,
       valor_total: totalGrupo,
       taxa,
+      taxa_comprador_percent: buyerFeePercent,
+      comissao_vendedor_percent: sellerCommPercent,
+      comissao_vendedor_valor: comissaoVendedorValor,
       frete_valor: freteValorGrupo,
       endereco_entrega: includeFreight ? deliveryAddr : null,
       entrega_lat: includeFreight ? mapState.destino.lat : null,
       entrega_lng: includeFreight ? mapState.destino.lng : null,
-      link_carrinho: `${location.origin}/rastreio.html?codigo=${codigoPedido}`
+      link_carrinho: includeFreight
+        ? `${location.origin}/rastreio.html?codigo=${codigoPedido}`
+        : `${location.origin}/dashboard.html?tab=compras`
     };
 
     const fallbackCompra = {
@@ -253,14 +296,18 @@ async function finalizarCompra() {
       status: initialStatus,
       valor_total: totalGrupo,
       taxa,
-      link_carrinho: `${location.origin}/rastreio.html?codigo=${codigoPedido}`
+      link_carrinho: includeFreight
+        ? `${location.origin}/rastreio.html?codigo=${codigoPedido}`
+        : `${location.origin}/dashboard.html?tab=compras`
     };
 
     const { data: compra, error: compraError } = await safeInsert('compras', primaryCompra, fallbackCompra);
     if (compraError || !compra) {
       showToast('Erro ao registrar compra: ' + (compraError?.message || 'erro'), 'danger');
       btn.disabled = false;
-      btn.innerHTML = '<i class="bi bi-check2-circle me-1"></i>Finalizar Pedido &amp; Gerar Rastreio';
+      btn.innerHTML = includeFreight
+        ? '<i class="bi bi-check2-circle me-1"></i>Finalizar Pedido &amp; Gerar Rastreio'
+        : '<i class="bi bi-check2-circle me-1"></i>Finalizar Pedido (Sem Rastreio)';
       return;
     }
 
@@ -323,12 +370,26 @@ async function finalizarCompra() {
       ator_id: session.user.id
     });
 
+    await saveOrderRateSnapshot({
+      codigo_rastreio: codigoPedido,
+      compra_id: compra.id,
+      buyerFeePercent,
+      sellerCommPercent,
+      productsSubtotal: subtotal,
+      buyerFeeValue: taxa,
+      sellerCommValue: comissaoVendedorValor,
+      freteValue: freteValorGrupo,
+      actorId: session.user.id
+    });
+
     await createNotification({
       user_id: session.user.id,
       titulo: 'Pedido criado com sucesso',
-      mensagem: `Código ${codigoPedido}. ${autoApprove ? 'Liberado para o vendedor.' : 'Aguardando aprovação do Admin.'}`,
+      mensagem: includeFreight
+        ? `Código ${codigoPedido}. ${autoApprove ? 'Liberado para o vendedor.' : 'Aguardando aprovação do Admin.'}`
+        : `Pedido ${codigoPedido} registado sem frete (rastreamento indisponível).`,
       tipo: 'success',
-      link: `rastreio.html?codigo=${codigoPedido}`
+      link: includeFreight ? `rastreio.html?codigo=${codigoPedido}` : 'dashboard.html?tab=compras'
     });
 
     if (autoApprove && vendedorId) {
@@ -372,18 +433,18 @@ async function finalizarCompra() {
       <div class="mb-3 text-success fs-1"><i class="bi bi-check-circle-fill"></i></div>
       <h3 class="mb-2">Pedido Registado com Sucesso!</h3>
       <p class="text-muted mx-auto mb-4" style="max-width:52ch;">
-        ${autoApprove
-          ? 'Seu pedido foi aprovado automaticamente e enviado ao vendedor.'
-          : 'Seu pedido está em análise pelo Admin. Assim que aprovado, o vendedor receberá automaticamente e você acompanhará tudo em tempo real.'}
+        ${includeFreight
+          ? 'Seu pedido com frete foi registado e pode ser acompanhado no rastreio em tempo real.'
+          : 'Seu pedido foi registado sem frete. Pedidos sem frete não possuem código de rastreamento e ficam disponíveis em Minhas Compras.'}
       </p>
       <div class="d-flex justify-content-center flex-wrap gap-2 mb-4">
         <a href="${escapeHtml(waUrl)}" target="_blank" rel="noopener noreferrer" class="btn btn-success">
           <i class="bi bi-whatsapp me-1"></i>Enviar no WhatsApp do Admin
         </a>
-        ${createdCodes.map(c => `
+        ${includeFreight ? createdCodes.map(c => `
           <a href="rastreio.html?codigo=${encodeURIComponent(c)}" class="btn btn-primary">
             <i class="bi bi-geo-alt me-1"></i>Rastrear ${escapeHtml(c)}
-          </a>`).join('')}
+          </a>`).join('') : ''}
       </div>
       <div>
         <a href="dashboard.html?tab=compras" class="btn btn-outline-secondary btn-sm me-2">Ver no Dashboard</a>

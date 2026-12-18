@@ -42,7 +42,7 @@
         html += '<a role="menuitem" href="' + href + '"' + (active ? ' class="active"' : '') + '>' +
           (icon ? '<i class="bi ' + icon + '"></i>' : '') + text + '</a>';
       }
-      var icons = { 'index.html': 'bi-shop', 'rastreio.html': 'bi-geo-alt', 'carrinho.html': 'bi-cart3', 'dashboard.html': 'bi-speedometer2', 'login.html': 'bi-box-arrow-in-right', 'cadastro.html': 'bi-person-plus' };
+      var icons = { 'index.html': 'bi-shop', 'loja.html': 'bi-shop-window', 'rastreio.html': 'bi-geo-alt', 'carrinho.html': 'bi-cart3', 'dashboard.html': 'bi-speedometer2', 'login.html': 'bi-box-arrow-in-right', 'cadastro.html': 'bi-person-plus' };
       function iconFor(href) {
         var h = href.split('?')[0];
         if (href.indexOf('modo=frete') > -1) return 'bi-truck';

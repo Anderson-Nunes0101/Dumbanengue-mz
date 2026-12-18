@@ -1,8 +1,10 @@
-import { supabase, ASSETS, formatMoney, escapeHtml, showToast } from './supabase.js';
+import { supabase, ASSETS, formatMoney, escapeHtml, showToast, getStoreStarsMap, toggleStoreStar, subscribeStoreStars } from './supabase.js';
 
 const params = new URLSearchParams(location.search);
 const produtoId = params.get('produto');
 const root = document.getElementById('conteudoProduto');
+const { data: { session } } = await supabase.auth.getSession();
+const currentUser = session?.user || null;
 const CART_KEY = 'dumbanengue_cart_v1';
 
 function getCart() {
@@ -74,8 +76,16 @@ if (error || !produto) {
   }
 
   const main = fotos[0] || ASSETS.productFallback;
+  let lojaStarState = { count: 0, starredByMe: false };
+  if (produto.loja?.id) {
+    const sMap = await getStoreStarsMap([produto.loja.id], currentUser?.id || null);
+    lojaStarState = sMap.get(String(produto.loja.id)) || lojaStarState;
+  }
   const lojaHtml = produto.loja
-    ? `<a href="loja.html?loja=${produto.loja.id}" class="text-decoration-none fw-semibold text-primary">${escapeHtml(produto.loja.nome)}</a>`
+    ? `<a href="loja.html?loja=${produto.loja.id}" class="text-decoration-none fw-semibold text-primary">${escapeHtml(produto.loja.nome)}</a>
+       <button type="button" id="btnProdLojaStar" class="btn btn-sm ms-1 py-0 px-2 ${lojaStarState.starredByMe ? 'btn-warning text-dark' : 'btn-outline-warning text-dark'}" title="${lojaStarState.starredByMe ? 'Tirar estrela da loja' : 'Dar estrela à loja'}">
+         <i class="bi ${lojaStarState.starredByMe ? 'bi-star-fill text-dark' : 'bi-star text-warning'}"></i> <span class="tabular-nums">${lojaStarState.count}</span>
+       </button>`
     : '<span>Produto independente</span>';
 
   root.innerHTML = `
@@ -140,5 +150,43 @@ if (error || !produto) {
     ...produto,
     fotos
   });
+
+  if (produto.loja?.id) {
+    const applyProdStar = state => {
+      lojaStarState = state;
+      const b = document.getElementById('btnProdLojaStar');
+      if (!b) return;
+      b.className = `btn btn-sm ms-1 py-0 px-2 ${state.starredByMe ? 'btn-warning text-dark' : 'btn-outline-warning text-dark'}`;
+      b.title = state.starredByMe ? 'Tirar estrela da loja' : 'Dar estrela à loja';
+      b.innerHTML = `<i class="bi ${state.starredByMe ? 'bi-star-fill text-dark' : 'bi-star text-warning'}"></i> <span class="tabular-nums">${state.count}</span>`;
+    };
+    const btnStar = document.getElementById('btnProdLojaStar');
+    if (btnStar) {
+      btnStar.onclick = async () => {
+        if (btnStar.dataset.busy === '1') return;
+        btnStar.dataset.busy = '1';
+        applyProdStar({
+          starredByMe: !lojaStarState.starredByMe,
+          count: Math.max(0, lojaStarState.count + (!lojaStarState.starredByMe ? 1 : -1))
+        });
+        try {
+          const synced = await toggleStoreStar({
+            lojaId: produto.loja.id,
+            lojaNome: produto.loja.nome,
+            vendedorId: produto.vendedor_id,
+            userId: currentUser?.id || null
+          });
+          applyProdStar(synced);
+        } finally {
+          btnStar.dataset.busy = '0';
+        }
+      };
+    }
+    subscribeStoreStars(async () => {
+      const fresh = await getStoreStarsMap([produto.loja.id], currentUser?.id || null);
+      const info = fresh.get(String(produto.loja.id));
+      if (info) applyProdStar(info);
+    });
+  }
 }
 }

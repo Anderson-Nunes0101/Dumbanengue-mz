@@ -360,15 +360,17 @@ async function finalizarCompra() {
       });
     }
 
-    await recordTrackingEvent({
-      codigo_rastreio: codigoPedido,
-      tipo_referencia: 'compra',
-      referencia_id: compra.id,
-      status: autoApprove ? 'aprovado' : 'aguardando_aprovacao',
-      titulo: autoApprove ? 'Pedido aprovado automaticamente' : 'Pedido recebido — aguardando aprovação do Admin',
-      descricao: `${sellerItems.length} item(ns) · Total ${formatMoney(totalGrupo)}`,
-      ator_id: session.user.id
-    });
+    if (includeFreight) {
+      await recordTrackingEvent({
+        codigo_rastreio: codigoPedido,
+        tipo_referencia: 'compra',
+        referencia_id: compra.id,
+        status: autoApprove ? 'aprovado' : 'aguardando_aprovacao',
+        titulo: autoApprove ? 'Pedido aprovado automaticamente' : 'Pedido recebido — aguardando aprovação do Admin',
+        descricao: `${sellerItems.length} item(ns) · Total ${formatMoney(totalGrupo)}`,
+        ator_id: session.user.id
+      });
+    }
 
     await saveOrderRateSnapshot({
       codigo_rastreio: codigoPedido,
@@ -379,6 +381,8 @@ async function finalizarCompra() {
       buyerFeeValue: taxa,
       sellerCommValue: comissaoVendedorValor,
       freteValue: freteValorGrupo,
+      has_freight: includeFreight,
+      free_freight: Boolean(effRates.freeFreight),
       actorId: session.user.id
     });
 

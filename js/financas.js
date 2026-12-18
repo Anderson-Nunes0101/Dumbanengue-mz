@@ -326,12 +326,15 @@ export async function saveOrderRateSnapshot({
   buyerFeeValue,
   sellerCommValue,
   freteValue = 0,
+  has_freight = null,
+  free_freight = false,
   metodo_pagamento = 'numerario',
   estado_pagamento = 'pendente',
   campanha_codigo = '',
   actorId = null
 }) {
   if (!codigo_rastreio) return null;
+  const inferredHasFreight = has_freight !== null ? Boolean(has_freight) : (Number(freteValue) > 0 || Boolean(free_freight));
   const payload = {
     _kind: 'order_rate_snapshot',
     id: `SNAP-${codigo_rastreio}`,
@@ -343,6 +346,8 @@ export async function saveOrderRateSnapshot({
     buyer_fee_value: Number(buyerFeeValue),
     comissao_vendedor_valor: Number(sellerCommValue),
     frete_valor: Number(freteValue),
+    has_freight: inferredHasFreight,
+    free_freight: Boolean(free_freight),
     metodo_pagamento,
     estado_pagamento,
     campanha_codigo

@@ -105,7 +105,14 @@ async function lookupCode(codigo) {
   ]);
 
   let frete = freteRes?.data || null;
-  const compra = compraRes?.data || null;
+  let compra = compraRes?.data || null;
+  if (!compra) {
+    const plainCompraRes = await safeQuery(
+      supabase.from('compras').select('*').eq('codigo_rastreio', clean).maybeSingle(),
+      { data: null }
+    );
+    compra = plainCompraRes?.data || null;
+  }
   const solicitacao = solRes?.data || null;
 
   if (!frete && compra?.frete_id) {
@@ -205,7 +212,17 @@ async function lookupCode(codigo) {
     return;
   }
 
-  if (compra && !frete && !solicitacao && !orderHasFreight(compra, frete)) {
+  const orderSnapshotMeta = events
+    .map(ev => parseJsonSafe(ev.descricao, null))
+    .find(meta => meta && meta._kind === 'order_rate_snapshot') || null;
+  const snapIndicatesNoFreight = Boolean(
+    orderSnapshotMeta &&
+    (orderSnapshotMeta.has_freight === false || (Number(orderSnapshotMeta.frete_valor || 0) <= 0 && orderSnapshotMeta.free_freight !== true))
+  );
+  const compraWithoutFreight = Boolean(compra && !frete && !solicitacao && !orderHasFreight(compra, frete));
+  const snapshotWithoutFreight = Boolean(!compra && !frete && !solicitacao && snapIndicatesNoFreight);
+
+  if (compraWithoutFreight || snapshotWithoutFreight) {
     if (realtimeChannel) {
       supabase.removeChannel(realtimeChannel);
       realtimeChannel = null;
@@ -245,6 +262,29 @@ async function lookupCode(codigo) {
       </div>`;
   }).join('');
 
+  const INTERNAL_EVENT_KINDS = new Set([
+    'order_rate_snapshot',
+    'finance_settings',
+    'cashbook_entry',
+    'expense_entry',
+    'seller_payout',
+    'refund_entry',
+    'credit_movement',
+    'staff_meta',
+    'marketing_campaign',
+    'site_visit',
+    'admin_subrole',
+    'rich_audit'
+  ]);
+
+  const visibleEvents = events.filter(ev => {
+    const parsed = parseJsonSafe(ev.descricao, null);
+    if (parsed && typeof parsed === 'object' && INTERNAL_EVENT_KINDS.has(parsed._kind)) {
+      return false;
+    }
+    return true;
+  });
+
   const formatEventDesc = desc => {
     if (!desc) return '';
     const parsed = parseJsonSafe(desc, null);
@@ -267,12 +307,13 @@ async function lookupCode(codigo) {
         const clsText = parsed.classificacao === 'mau' ? 'MAU' : 'BOM';
         return `[${clsText}] ${'★'.repeat(parsed.estrelas || 5)} (${parsed.estrelas || 5}/5)${parsed.comentario ? ` — "${parsed.comentario}"` : ''}`;
       }
+      return '';
     }
     return String(desc);
   };
 
-  const timelineHtml = events.length
-    ? events.map(ev => {
+  const timelineHtml = visibleEvents.length
+    ? visibleEvents.map(ev => {
       const descText = formatEventDesc(ev.descricao);
       return `
       <div class="timeline-item">

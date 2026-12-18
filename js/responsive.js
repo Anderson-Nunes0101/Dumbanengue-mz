@@ -128,11 +128,23 @@
     });
   }
 
+  function loadAssistant() {
+    var path = (window.location.pathname || '').toLowerCase();
+    if (path.indexOf('admin.html') !== -1 || /\/admin(\/|$)/.test(path)) return;
+    if (document.getElementById('dmbAssistantScript')) return;
+    var s = document.createElement('script');
+    s.id = 'dmbAssistantScript';
+    s.src = 'js/assistant.js';
+    s.defer = true;
+    document.body.appendChild(s);
+  }
+
   function init() {
     setNavHeight();
     buildDrawer();
     wrapTables();
     keepActiveTabVisible();
+    loadAssistant();
 
     var pending = false;
     new MutationObserver(function () {

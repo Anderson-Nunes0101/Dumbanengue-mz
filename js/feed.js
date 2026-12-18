@@ -528,5 +528,13 @@ const sentinelEl = document.createElement('div');
 sentinelEl.id = 'feed-sentinel';
 document.body.appendChild(sentinelEl);
 
+const initialQuery = new URLSearchParams(location.search).get('q');
+if (initialQuery && initialQuery.trim()) {
+  const cleanQ = initialQuery.trim().slice(0, 80);
+  const inputEl = document.getElementById('pesquisa');
+  if (inputEl) inputEl.value = cleanQ;
+  feedState.filtro = cleanQ;
+}
+
 loadNextPage();
 setupObserver();

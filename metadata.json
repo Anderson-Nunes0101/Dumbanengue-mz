@@ -3,5 +3,8 @@
   "description": "Marketplace de serviços, lojas e fretes com rastreio em tempo real em Moçambique.",
   "requestFramePermissions": [
     "geolocation"
+  ],
+  "majorCapabilities": [
+    "MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"
   ]
 }
